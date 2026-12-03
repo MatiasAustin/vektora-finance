@@ -1333,6 +1333,28 @@ where kind = 'expense'
   and description in ('TripoAI Pro 6K Monthly', 'Biaya transfer BI FAST (TripoAI)')
   and payment_status = 'sudah_dibayar';
 
+-- ================= 6h. Keychain 20 pcs (Shopee Bestie88) =================
+-- Mattin 4 Des 01:47: masukin ke sheet Dana Talang, Januar yang bayar.
+-- Gantungan Id Card Yoyo Carabiner x20 @ Rp15.500, total bayar Rp280.000
+-- (produk 310.000 − voucher 31.000 + biaya layanan 1.000; ongkir gratis
+-- setelah diskon). Diterima 01/12/2026 09:59 (resi SPXID06260527219B,
+-- alamat Januar). Tanggal bayar + metode bayar tidak terlihat di
+-- screenshot / laporan WA — dipakai tanggal terima 2026-12-01; perbaiki
+-- kalau ada info lebih lanjut. Masuk sheet Desember (Belum reimburse)
+-- + sheet Dana Talang (Januar 100%).
+insert into public.transactions (kind, txn_date, description, category, amount, payment_method, notes, payment_status)
+select 'expense', d.txn_date, d.description, d.category, d.amount, d.payment_method, d.notes, d.payment_status
+from (values
+  ('2026-12-01'::date, 'Gantungan Id Card Yoyo Carabiner x20', 'Bahan Baku', 280000, 'Shopee', 'Bestie88; resi SPXID06260527219B; diterima 01/12/2026; voucher Rp31.000; tanggal bayar belum terverifikasi', 'belum_reimburse')
+) as d(txn_date, description, category, amount, payment_method, notes, payment_status)
+where not exists (
+  select 1 from public.transactions t
+  where t.kind = 'expense'
+    and t.txn_date = d.txn_date
+    and t.description = d.description
+    and t.amount = d.amount
+);
+
 commit;
 
 -- ============================================================
@@ -1346,7 +1368,7 @@ commit;
 -- select * from public.v_brand_monthly_summary
 --   where brand_id = '11111111-1111-1111-1111-111111111111' and month = '2026-12';
 -- Harus: income 0, expense_counted 395000,
---        belum_reimburse 47500, net -395000.
+--        belum_reimburse 327500, net -395000.
 --
 -- select count(*) filter (where kind = 'income') as income_rows,
 --        count(*) filter (where kind = 'expense') as expense_rows

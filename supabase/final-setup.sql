@@ -1321,6 +1321,18 @@ where kind = 'expense'
   and description in ('Ongkir Salsabila', 'Ongkir JNE 5 pcs (via Ondi Suhandi)', 'Ongkir JNT 5 pcs', 'Biteship (cek ongkir otomatis)', 'Flazz 2 pcs + E-money 1')
   and payment_status = 'belum_reimburse';
 
+-- ================= 6g. Koreksi Status Bayar TripoAI + fee =================
+-- Mattin 4 Des 01:42: TripoAI Pro 6K Monthly Rp181.480 + fee BI FAST
+-- Rp2.500 dibayar pake uang Januar (bukti blu 25 Nov 16:50, ref 1125
+-- 9067 9901). Di sheet November statusnya diubah Sudah dibayar ->
+-- Belum reimburse 4 Des 01:43 WIB; kedua baris juga masuk sheet Dana
+-- Talang (Januar 100%). Pola §5/§6f: flip bila masih Sudah dibayar.
+update public.transactions
+set payment_status = 'belum_reimburse', reimbursed_at = null
+where kind = 'expense'
+  and description in ('TripoAI Pro 6K Monthly', 'Biaya transfer BI FAST (TripoAI)')
+  and payment_status = 'sudah_dibayar';
+
 commit;
 
 -- ============================================================
@@ -1328,8 +1340,8 @@ commit;
 -- ============================================================
 -- select * from public.v_brand_monthly_summary
 --   where brand_id = '11111111-1111-1111-1111-111111111111' and month = '2026-11';
--- Harus: income 5508237, expense_counted 2647218,
---        belum_reimburse 1390423, net 2861019.
+-- Harus: income 5508237, expense_counted 2463238,
+--        belum_reimburse 1574403, net 3044999.
 --
 -- select * from public.v_brand_monthly_summary
 --   where brand_id = '11111111-1111-1111-1111-111111111111' and month = '2026-12';
@@ -1366,5 +1378,5 @@ commit;
 --
 -- select * from public.v_investor_summary
 --   where brand_id = '11111111-1111-1111-1111-111111111111';
--- Harus: income_total 5508237, expense_counted_total 3042218,
+-- Harus: income_total 5508237, expense_counted_total 2858238,
 --        assets_total 16161043, company_debt 5380000.

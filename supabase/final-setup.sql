@@ -1017,6 +1017,26 @@ where c.brand_id = '11111111-1111-1111-1111-111111111111' and c.slug = lower(d.c
       and t.amount = d.amount
   );
 
+-- 3c. Ongkir Batch 2.1 Rp266.000 (3 Des 2026) — ongkir dibayar customer
+--     terpisah dari harga produk. Sudah ada di app (kategori Lainnya);
+--     di-seed di sini supaya fresh DB ikut punya. Masuk sheet December
+--     4 Des 03:36 sebagai income. Bukan double-count: harga produk di PO
+--     tidak termasuk ongkir.
+insert into public.transactions (brand_id, channel_id, kind, txn_date, description, category, amount, payment_method, ref, notes, payment_status)
+select '11111111-1111-1111-1111-111111111111', c.id, 'income', '2026-12-03'::date,
+  'Ongkir Batch 2.1', 'Ongkir', 266000, null, null,
+  'Ongkir dibayar customer terpisah dari harga produk (Batch 2) — sudah dibayar. Sudah ada di app.',
+  'sudah_dibayar'
+from public.channels c
+where c.brand_id = '11111111-1111-1111-1111-111111111111' and c.slug = 'direct-tf'
+  and not exists (
+    select 1 from public.transactions t
+    where t.kind = 'income'
+      and t.txn_date = '2026-12-03'::date
+      and t.description = 'Ongkir Batch 2.1'
+      and t.amount = 266000
+  );
+
 -- ================= 4. Pengeluaran baru dari sheet (18 Nov) =================
 -- Status Bayar di sheet masih KOSONG untuk keduanya. Di-insert sebagai
 -- Sudah dibayar supaya total cocok dengan rumus sheet (kosong ikut
@@ -1393,8 +1413,8 @@ commit;
 --
 -- select * from public.v_brand_monthly_summary
 --   where brand_id = '11111111-1111-1111-1111-111111111111' and month = '2026-12';
--- Harus: income 0, expense_counted 395000,
---        belum_reimburse 327500, net -395000.
+-- Harus: income 266000, expense_counted 395000,
+--        belum_reimburse 327500, net -129000.
 --
 -- select count(*) filter (where kind = 'income') as income_rows,
 --        count(*) filter (where kind = 'expense') as expense_rows
@@ -1408,7 +1428,7 @@ commit;
 --   from public.transactions
 --   where brand_id = '11111111-1111-1111-1111-111111111111'
 --     and txn_date >= '2026-12-01' and txn_date < '2027-01-01';
--- Harus: income_rows 0, expense_rows 8.
+-- Harus: income_rows 1, expense_rows 8.
 --
 -- select count(*) as assets_rows, sum(total_price) as assets_total
 --   from public.assets
@@ -1426,5 +1446,5 @@ commit;
 --
 -- select * from public.v_investor_summary
 --   where brand_id = '11111111-1111-1111-1111-111111111111';
--- Harus: income_total 5508237, expense_counted_total 2858238,
+-- Harus: income_total 5774237, expense_counted_total 2858238,
 --        assets_total 16161043, company_debt 5380000.

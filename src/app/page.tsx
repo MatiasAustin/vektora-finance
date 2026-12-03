@@ -7,6 +7,7 @@ import { computeFeeSplit, fixedCostOpex, summarize } from "@/lib/types";
 import type { AssetRow, Brand, EmployeeRow, FeeSplitRow, LiabilityRow, TransactionRow } from "@/lib/types";
 import { formatDateID, formatIDR } from "@/lib/format";
 import { BrandSelect, Card, EmptySupabase, StatCard } from "@/components/ui";
+import { ShareSummaryModal } from "@/components/ShareSummaryModal";
 import { canEdit, useAuth } from "@/lib/auth";
 
 export default function DashboardPage() {
@@ -21,6 +22,7 @@ export default function DashboardPage() {
   const [brandId, setBrandId] = useState("all");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [lastLoadedAt, setLastLoadedAt] = useState<Date | null>(null);
 
@@ -36,7 +38,7 @@ export default function DashboardPage() {
         .from("transactions")
         .select("*, brands(name), channels(name)")
         .order("txn_date", { ascending: false })
-        .limit(1000),
+        .limit(5000),
       sb.from("assets").select("*, brands(name)"),
       sb.from("liabilities").select("*, brands(name)"),
       sb.from("employees").select("*, brands(name)").eq("is_active", true),
@@ -347,6 +349,21 @@ export default function DashboardPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <BrandSelect brands={brands} value={brandId} onChange={setBrandId} />
+          <button
+            type="button"
+            onClick={() => setShareOpen(true)}
+            title="Buat & bagikan ringkasan tutup buku ke WhatsApp"
+            className="inline-flex items-center gap-1.5 rounded-2xl border border-emerald-400/35 bg-emerald-500/20 px-3 py-1.5 text-xs font-semibold text-emerald-100 backdrop-blur-md transition hover:bg-emerald-500/35 hover:text-white"
+          >
+            <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="18" cy="5" r="3" />
+              <circle cx="6" cy="12" r="3" />
+              <circle cx="18" cy="19" r="3" />
+              <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+              <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+            </svg>
+            <span>Share Ringkasan WA</span>
+          </button>
           <button
             onClick={refresh}
             disabled={refreshing}
@@ -682,6 +699,17 @@ export default function DashboardPage() {
         Sinkronisasi terakhir: {lastLoadedAt ? lastLoadedAt.toLocaleString("id-ID") : "—"} · {txns.length} transaksi
         dimuat
       </p>
+
+      <ShareSummaryModal
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        brands={brands}
+        txns={txns}
+        assets={assets}
+        liabilities={liabilities}
+        feeSplits={feeSplits}
+        initialBrandId={brandId}
+      />
     </div>
   );
 }

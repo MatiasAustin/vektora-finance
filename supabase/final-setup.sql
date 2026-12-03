@@ -1355,6 +1355,28 @@ where not exists (
     and t.amount = d.amount
 );
 
+-- ================= 6i. Keychain 3 pcs (Shopee Bestie88, tambahan) =================
+-- Mattin 4 Des 02:23 "tambahan": order kedua, item sama, x3 @ Rp15.500,
+-- total bayar Rp52.675 (produk 46.500 + ongkir 6.500 − voucher 2.325 +
+-- biaya layanan 2.000). Diterima 08/11/2026 11:29 (resi
+-- SPXID06808830570B, alamat Januar). Bukan dobel dari baris 12/11
+-- (x15, Rp211.250, Sudah dibayar) — order terpisah. Tanggal bayar +
+-- metode bayar tidak terlihat di screenshot — dipakai tanggal terima
+-- 2026-11-08. Masuk sheet November (Belum reimburse, uang Januar) +
+-- sheet Dana Talang (Januar 100%).
+insert into public.transactions (kind, txn_date, description, category, amount, payment_method, notes, payment_status)
+select 'expense', d.txn_date, d.description, d.category, d.amount, d.payment_method, d.notes, d.payment_status
+from (values
+  ('2026-11-08'::date, 'Gantungan Id Card Yoyo Carabiner x3', 'Bahan Baku', 52675, 'Shopee', 'Bestie88; resi SPXID06808830570B; diterima 08/11/2026; voucher Rp2.325; tanggal bayar belum terverifikasi', 'belum_reimburse')
+) as d(txn_date, description, category, amount, payment_method, notes, payment_status)
+where not exists (
+  select 1 from public.transactions t
+  where t.kind = 'expense'
+    and t.txn_date = d.txn_date
+    and t.description = d.description
+    and t.amount = d.amount
+);
+
 commit;
 
 -- ============================================================
@@ -1363,7 +1385,7 @@ commit;
 -- select * from public.v_brand_monthly_summary
 --   where brand_id = '11111111-1111-1111-1111-111111111111' and month = '2026-11';
 -- Harus: income 5508237, expense_counted 2463238,
---        belum_reimburse 1574403, net 3044999.
+--        belum_reimburse 1627078, net 3044999.
 --
 -- select * from public.v_brand_monthly_summary
 --   where brand_id = '11111111-1111-1111-1111-111111111111' and month = '2026-12';

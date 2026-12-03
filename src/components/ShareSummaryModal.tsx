@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { computeFeeSplit, summarize } from "@/lib/types";
+import { aggregateFeeSplitByPerson, computeFeeSplit, latestFeeSplitsByBrand, summarize } from "@/lib/types";
 import type { AssetRow, Brand, FeeSplitRow, LiabilityRow, Profile, TransactionRow } from "@/lib/types";
 import { formatDateID, formatIDR } from "@/lib/format";
 
@@ -156,15 +156,18 @@ export function ShareSummaryModal({
     }
 
     if (includeFeeSplit) {
+      const uniqueSplits = latestFeeSplitsByBrand(feeSplits);
       const targetSplits =
         brandId === "all"
-          ? feeSplits
-          : feeSplits.filter((f) => f.brand_id === brandId);
+          ? uniqueSplits
+          : uniqueSplits.filter((f) => f.brand_id === brandId);
       if (targetSplits.length > 0) {
         lines.push("", "*Detail Pembagian Dividen & Management Fee*");
+        const aggItems: { brandName: string; netProfit: number; split: FeeSplitRow }[] = [];
         for (const sp of targetSplits) {
           const bName = brands.find((b) => b.id === sp.brand_id)?.name ?? sp.brands?.name ?? "Brand";
           const bNet = summarize(scopedTxns.filter((t) => t.brand_id === sp.brand_id)).net;
+          aggItems.push({ brandName: bName, netProfit: bNet, split: sp });
           const fee = computeFeeSplit(bNet, sp);
           if (bNet <= 0) {
             lines.push(`• *${bName}* (NP ${formatIDR(bNet)}): Distribusi Rp0 (laba ≤ Rp0)`);
@@ -187,6 +190,23 @@ export function ShareSummaryModal({
             lines.push(`  _Laba Ditahan (${sp.retained_pct}%):_ ${formatIDR(fee.retained)}`);
           }
         }
+
+        const perPerson = aggregateFeeSplitByPerson(aggItems, profiles).filter((p) => p.totalAmount > 0);
+        if (perPerson.length > 0) {
+          lines.push("", "*Total Diterima Per Orang*");
+          for (const p of perPerson) {
+            const feeRoles = p.roles.filter((r) => r.kind === "management_fee");
+            const parts: string[] = [];
+            if (p.managementFeeTotal > 0) {
+              const roleNote = feeRoles.length > 1 ? ` [${feeRoles.length} peran]` : "";
+              parts.push(`Mgmt Fee ${formatIDR(p.managementFeeTotal)}${roleNote}`);
+            }
+            if (p.dividendTotal > 0) {
+              parts.push(`Dividen ${formatIDR(p.dividendTotal)}`);
+            }
+            lines.push(`• *${p.displayName}*: *${formatIDR(p.totalAmount)}* (${parts.join(" + ")})`);
+          }
+        }
       }
     }
 
@@ -196,7 +216,7 @@ export function ShareSummaryModal({
 
     lines.push("", "_Direkap melalui Vektora Finance_");
     return lines.join("\n");
-  }, [brands, brandId, periodMode, fromDate, toDate, scopedTxns, assets, liabilities, feeSplits, profileById, includeAssetsDebt, includeFeeSplit, note]);
+  }, [brands, brandId, periodMode, fromDate, toDate, scopedTxns, assets, liabilities, feeSplits, profiles, profileById, includeAssetsDebt, includeFeeSplit, note]);
 
   if (!open) return null;
 

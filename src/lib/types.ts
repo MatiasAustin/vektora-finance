@@ -192,6 +192,103 @@ export function computeFeeSplit(
   };
 }
 
+/**
+ * Ambil 1 konfigurasi fee_splits terbaru per brand_id agar tidak terjadi
+ * duplikasi atau double-count antar brand bila tabel punya baris historis.
+ */
+export function latestFeeSplitsByBrand(splits: FeeSplitRow[]): FeeSplitRow[] {
+  const byBrand = new Map<string, FeeSplitRow>();
+  for (const s of splits) {
+    const prev = byBrand.get(s.brand_id);
+    if (!prev) {
+      byBrand.set(s.brand_id, s);
+      continue;
+    }
+    const prevDate = prev.effective_from ?? "";
+    const curDate = s.effective_from ?? "";
+    if (curDate > prevDate) {
+      byBrand.set(s.brand_id, s);
+    }
+  }
+  return Array.from(byBrand.values());
+}
+
+export interface PersonPayoutRole {
+  brandName: string;
+  kind: "management_fee" | "dividend";
+  roleName: string;
+  pct: number;
+  amount: number;
+}
+
+export interface PersonPayoutSummary {
+  key: string;
+  profileId: string | null;
+  displayName: string;
+  managementFeeTotal: number;
+  dividendTotal: number;
+  totalAmount: number;
+  roles: PersonPayoutRole[];
+}
+
+/**
+ * Gabungkan total Management Fee & Dividen per orang (berdasarkan profile_id,
+ * atau nama bila belum terhubung ke profil) untuk profil yang memegang
+ * beberapa peran sekaligus dalam satu atau lintas brand.
+ */
+export function aggregateFeeSplitByPerson(
+  items: { brandName: string; netProfit: number; split: FeeSplitRow }[],
+  profiles: Profile[] = []
+): PersonPayoutSummary[] {
+  const profileById = new Map(profiles.map((p) => [p.id, p]));
+  const byPerson = new Map<string, PersonPayoutSummary>();
+
+  function upsert(
+    profileId: string | null | undefined,
+    roleName: string,
+    brandName: string,
+    kind: "management_fee" | "dividend",
+    pct: number,
+    amount: number
+  ) {
+    const cleanName = roleName.trim() || "Tanpa Nama";
+    const linked = profileId ? profileById.get(profileId) : undefined;
+    const key = profileId ? `profile:${profileId}` : `name:${cleanName.toLowerCase()}`;
+    const displayName = linked ? linked.full_name ?? linked.email ?? cleanName : cleanName;
+
+    let entry = byPerson.get(key);
+    if (!entry) {
+      entry = {
+        key,
+        profileId: profileId ?? null,
+        displayName,
+        managementFeeTotal: 0,
+        dividendTotal: 0,
+        totalAmount: 0,
+        roles: [],
+      };
+      byPerson.set(key, entry);
+    }
+
+    if (kind === "management_fee") entry.managementFeeTotal += amount;
+    else entry.dividendTotal += amount;
+    entry.totalAmount += amount;
+    entry.roles.push({ brandName, kind, roleName: cleanName, pct, amount });
+  }
+
+  for (const { brandName, netProfit, split } of items) {
+    const fee = computeFeeSplit(netProfit, split);
+    for (const r of fee.feeBreakdown) {
+      upsert(r.profile_id, r.name, brandName, "management_fee", r.pct, r.amount);
+    }
+    for (const r of fee.dividendBreakdown) {
+      upsert(r.profile_id, r.name, brandName, "dividend", r.pct, r.amount);
+    }
+  }
+
+  return Array.from(byPerson.values()).sort((a, b) => b.totalAmount - a.totalAmount);
+}
+
 export function fixedCostOpex(employees: EmployeeRow[]): number {
   return employees
     .filter((e) => e.is_active && e.is_fixed_cost && !e.is_management)

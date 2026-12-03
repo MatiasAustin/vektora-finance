@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
-import { computeFeeSplit, fixedCostOpex, summarize } from "@/lib/types";
+import { computeFeeSplit, fixedCostOpex, latestFeeSplitsByBrand, summarize } from "@/lib/types";
 import type { AssetRow, Brand, EmployeeRow, FeeSplitRow, LiabilityRow, Profile, TransactionRow } from "@/lib/types";
 import { formatDateID, formatIDR } from "@/lib/format";
 import { BrandSelect, Card, EmptySupabase, StatCard } from "@/components/ui";
@@ -43,7 +43,7 @@ export default function DashboardPage() {
       sb.from("assets").select("*, brands(name)"),
       sb.from("liabilities").select("*, brands(name)"),
       sb.from("employees").select("*, brands(name)").eq("is_active", true),
-      sb.from("fee_splits").select("*, brands(name)"),
+      sb.from("fee_splits").select("*, brands(name)").order("effective_from", { ascending: false }),
       sb.from("profiles").select("*").eq("active", true).order("full_name"),
     ]);
     const firstError = [b, t, a, l, e, f].find((r) => r.error)?.error;
@@ -57,7 +57,7 @@ export default function DashboardPage() {
     if (a.data) setAssets(a.data as AssetRow[]);
     if (l.data) setLiabilities(l.data as LiabilityRow[]);
     if (e.data) setEmployees(e.data as EmployeeRow[]);
-    if (f.data) setFeeSplits(f.data as FeeSplitRow[]);
+    if (f.data) setFeeSplits(latestFeeSplitsByBrand(f.data as FeeSplitRow[]));
     if (p.data) setProfiles(p.data as Profile[]);
     setLastLoadedAt(new Date());
     setLoading(false);

@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
-import { computeFeeSplit, summarize } from "@/lib/types";
-import type { DividendPayout, FeeSplitRow, Profile, TransactionRow } from "@/lib/types";
+import { aggregateFeeSplitByPerson, computeFeeSplit, latestFeeSplitsByBrand, summarize } from "@/lib/types";
+import type { Brand, DividendPayout, FeeSplitRow, Profile, TransactionRow } from "@/lib/types";
 import { formatDateID, formatIDR } from "@/lib/format";
 import { AccessDenied, BrandSelect, Card, EmptySupabase, ReadOnlyNotice } from "@/components/ui";
 import { canEdit, canEditFeeSplit, canViewOperations, ROLE_LABELS, useAuth } from "@/lib/auth";
@@ -50,10 +50,10 @@ export default function FeeSplitPage() {
     if (!sb) return setLoading(false);
     const [f, t, p] = await Promise.all([
       sb.from("fee_splits").select("*, brands(name)").order("effective_from", { ascending: false }),
-      sb.from("transactions").select("*").order("txn_date", { ascending: false }).limit(500),
+      sb.from("transactions").select("*").order("txn_date", { ascending: false }).limit(5000),
       sb.from("profiles").select("*").eq("active", true).order("full_name"),
     ]);
-    if (f.data) setSplits(f.data as FeeSplitRow[]);
+    if (f.data) setSplits(latestFeeSplitsByBrand(f.data as FeeSplitRow[]));
     if (t.data) setTxns(t.data as TransactionRow[]);
     if (p.data) setProfiles(p.data as Profile[]);
     setLoading(false);
@@ -109,10 +109,23 @@ export default function FeeSplitPage() {
     loadAnnual(year);
   }, [year]);
 
+  const activeBrandIds = useMemo(() => new Set(brands.filter((b) => b.is_active).map((b) => b.id)), [brands]);
   const visibleSplits = useMemo(
-    () => splits.filter((s) => brandId === "all" || s.brand_id === brandId),
-    [splits, brandId]
+    () =>
+      splits.filter(
+        (s) =>
+          (activeBrandIds.size === 0 || activeBrandIds.has(s.brand_id)) &&
+          (brandId === "all" || s.brand_id === brandId)
+      ),
+    [splits, activeBrandIds, brandId]
   );
+  const brandsWithoutSplit = useMemo(() => {
+    const hasSplit = new Set(splits.map((s) => s.brand_id));
+    return brands.filter(
+      (b) => b.is_active && !hasSplit.has(b.id) && (brandId === "all" || b.id === brandId)
+    );
+  }, [brands, splits, brandId]);
+
   const brandSum = useMemo(
     () => (bid: string) => summarize(txns.filter((t) => t.brand_id === bid)),
     [txns]
@@ -121,6 +134,35 @@ export default function FeeSplitPage() {
     () => visibleSplits.reduce((s, sp) => s + brandSum(sp.brand_id).net, 0),
     [visibleSplits, brandSum]
   );
+
+  const perPersonTotals = useMemo(() => {
+    const items = visibleSplits.map((sp) => ({
+      brandName: brands.find((b) => b.id === sp.brand_id)?.name ?? sp.brands?.name ?? "Brand",
+      netProfit: brandSum(sp.brand_id).net,
+      split: sp,
+    }));
+    return aggregateFeeSplitByPerson(items, profiles);
+  }, [visibleSplits, brands, brandSum, profiles]);
+
+  async function createDefaultSplit(b: Brand) {
+    if (!canEditFeeSplit(role)) return;
+    const sb = getSupabase();
+    if (!sb) return;
+    const { error } = await sb.from("fee_splits").insert({
+      brand_id: b.id,
+      dividend_pct: 20,
+      management_fee_pct: 55,
+      retained_pct: 25,
+      dividend_recipients: [],
+      management_fee_recipients: [],
+      effective_from: new Date().toISOString().slice(0, 10),
+    });
+    if (error) setMsg("Gagal buat konfigurasi fee split: " + error.message);
+    else {
+      setMsg(`Konfigurasi fee split default (20/55/25) untuk ${b.name} dibuat.`);
+      load();
+    }
+  }
 
   const profileById = useMemo(() => new Map(profiles.map((p) => [p.id, p])), [profiles]);
   function profileDisplayName(id: string | null | undefined): string {
@@ -253,26 +295,32 @@ export default function FeeSplitPage() {
     return `https://wa.me/?text=${encodeURIComponent(text)}`;
   }
 
-  async function loadMonthTxns(bId: string, month: string) {
+  useEffect(() => {
+    if (!feeSlip) {
+      setMonthTxns([]);
+      return;
+    }
+    const split = splits.find((s) => s.id === feeSlip.splitId);
+    if (!split) return;
+    let cancelled = false;
+    setMonthTxns([]);
     const sb = getSupabase();
     if (!sb) return;
-    const [y, m] = month.split("-").map(Number);
+    const [y, m] = feeSlipMonth.split("-").map(Number);
     const lastDay = new Date(y, m, 0).getDate();
-    const { data } = await sb
-      .from("transactions")
+    sb.from("transactions")
       .select("*")
-      .eq("brand_id", bId)
-      .gte("txn_date", `${month}-01`)
-      .lte("txn_date", `${month}-${String(lastDay).padStart(2, "0")}`)
-      .limit(5000);
-    if (data) setMonthTxns(data as TransactionRow[]);
-  }
-  useEffect(() => {
-    if (!feeSlip) return;
-    const split = splits.find((s) => s.id === feeSlip.splitId);
-    if (split) loadMonthTxns(split.brand_id, feeSlipMonth);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [feeSlip, feeSlipMonth]);
+      .eq("brand_id", split.brand_id)
+      .gte("txn_date", `${feeSlipMonth}-01`)
+      .lte("txn_date", `${feeSlipMonth}-${String(lastDay).padStart(2, "0")}`)
+      .limit(5000)
+      .then(({ data }) => {
+        if (!cancelled && data) setMonthTxns(data as TransactionRow[]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [feeSlip, feeSlipMonth, splits]);
 
   const feeSlipData = useMemo(() => {
     if (!feeSlip) return null;
@@ -464,12 +512,97 @@ export default function FeeSplitPage() {
             <b className="text-white">{formatIDR(totalNet)}</b>
           </li>
         </ul>
+        {brandsWithoutSplit.length > 0 && (
+          <div className="mt-3 space-y-2 rounded-2xl border border-amber-400/25 bg-amber-500/10 p-3 text-xs text-amber-100">
+            <p className="font-semibold text-amber-200">
+              Brand aktif belum punya konfigurasi fee split:
+            </p>
+            {brandsWithoutSplit.map((b) => {
+              const bs = brandSum(b.id);
+              return (
+                <div key={b.id} className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <b className="text-white">{b.name}</b> — Laba Bersih: {formatIDR(bs.net)}
+                  </span>
+                  {canEditFeeSplit(role) && (
+                    <button
+                      type="button"
+                      onClick={() => createDefaultSplit(b)}
+                      className="rounded-xl bg-amber-500/25 px-3 py-1 text-[11px] font-bold text-amber-100 ring-1 ring-amber-400/40 hover:bg-amber-500/40"
+                    >
+                      + Buat Fee Split Default (20/55/25)
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
         {msg && (
           <p className="mt-3 rounded-xl border border-blue-400/30 bg-blue-500/15 px-3 py-2 text-xs text-blue-200">
             {msg}
           </p>
         )}
       </Card>
+
+      {/* Total Diterima Per Orang (gabungan multi-peran management & dividen) */}
+      {perPersonTotals.length > 0 && (
+        <Card>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-white sm:text-base">Total Diterima Per Orang</h3>
+              <p className="text-[11px] text-blue-200/75">
+                Akumulasi otomatis untuk profil yang memegang beberapa peran Management Fee maupun Dividen
+                {brandId === "all" ? " (lintas semua brand aktif)" : ""}.
+              </p>
+            </div>
+            <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-emerald-500/20 px-3 py-1 text-[10px] font-semibold leading-none text-emerald-200 ring-1 ring-emerald-400/30">
+              {perPersonTotals.length} Penerima
+            </span>
+          </div>
+          <ul className="mt-3 space-y-2 text-xs">
+            {perPersonTotals.map((p) => {
+              const feeRoles = p.roles.filter((r) => r.kind === "management_fee");
+              const divRoles = p.roles.filter((r) => r.kind === "dividend");
+              return (
+                <li
+                  key={p.key}
+                  className="rounded-2xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold text-white">
+                        {p.displayName}
+                        {p.roles.length > 1 && (
+                          <span className="ml-2 inline-flex items-center rounded-full bg-blue-500/20 px-2 py-0.5 text-[10px] font-semibold text-blue-200">
+                            {p.roles.length} peran
+                          </span>
+                        )}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-400">
+                        {p.roles
+                          .map(
+                            (r) =>
+                              `${r.roleName}${brandId === "all" ? ` (${r.brandName})` : ""} ${formatIDR(r.amount)}`
+                          )
+                          .join(" · ")}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="text-sm font-black text-emerald-300">{formatIDR(p.totalAmount)}</p>
+                      <p className="text-[10px] text-slate-400">
+                        {feeRoles.length > 0 && `Mgmt Fee ${formatIDR(p.managementFeeTotal)}`}
+                        {feeRoles.length > 0 && divRoles.length > 0 && " + "}
+                        {divRoles.length > 0 && `Dividen ${formatIDR(p.dividendTotal)}`}
+                      </p>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+      )}
 
       {/* Kartu Konfigurasi & Rincian per Brand */}
       {visibleSplits.map((s) => {
@@ -561,16 +694,16 @@ export default function FeeSplitPage() {
                 <div className="flex items-center gap-3">
                   <span
                     className={`rounded-xl px-3 py-1.5 text-xs font-bold ${
-                      sumPct === 100
+                      Math.round(sumPct * 100) === 10000
                         ? "bg-emerald-500/20 text-emerald-200"
                         : "bg-rose-500/20 text-rose-200"
                     }`}
                   >
-                    Total: {sumPct}%
+                    Total: {Math.round(sumPct * 100) / 100}%
                   </span>
                   <button
                     type="submit"
-                    disabled={sumPct !== 100}
+                    disabled={Math.round(sumPct * 100) !== 10000}
                     className="rounded-xl bg-blue-600 px-4 py-1.5 text-xs font-bold text-white shadow shadow-blue-600/30 transition hover:bg-blue-500 disabled:opacity-40"
                   >
                     Simpan Rasio
@@ -592,9 +725,9 @@ export default function FeeSplitPage() {
                 </p>
                 <p className="mt-1 text-lg font-black text-white">{formatIDR(fee.dividend)}</p>
                 <ul className="mt-2.5 space-y-1.5">
-                  {fee.dividendBreakdown.map((r) => (
+                  {fee.dividendBreakdown.map((r, idx) => (
                     <li
-                      key={r.name}
+                      key={`${s.id}-div-${idx}-${r.name}`}
                       className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/5 bg-black/20 px-3 py-2 text-xs"
                     >
                       <div>
@@ -625,9 +758,9 @@ export default function FeeSplitPage() {
                 </p>
                 <p className="mt-1 text-lg font-black text-white">{formatIDR(fee.managementFee)}</p>
                 <ul className="mt-2.5 space-y-1.5">
-                  {fee.feeBreakdown.map((r) => (
+                  {fee.feeBreakdown.map((r, idx) => (
                     <li
-                      key={r.name}
+                      key={`${s.id}-fee-${idx}-${r.name}`}
                       className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/5 bg-black/20 px-3 py-2 text-xs"
                     >
                       <div>
@@ -688,14 +821,16 @@ export default function FeeSplitPage() {
                 {(["dividend", "fee"] as const).map((kind) => {
                   const list = drafts[s.id][kind];
                   const total = draftTotal(list);
+                  const totalRounded = Math.round(total * 100) / 100;
+                  const isExact100 = Math.round(total * 100) === 10000;
                   return (
                     <div key={kind} className="mt-4 border-t border-white/10 pt-3">
                       <p className="text-xs font-bold uppercase tracking-wider text-white">
                         {kind === "dividend" ? "Penerima Dividen" : "Penerima Management Fee"} — Total{" "}
-                        <span className={total === 100 ? "text-emerald-300" : "text-rose-300"}>
-                          {total}%
+                        <span className={isExact100 ? "text-emerald-300" : "text-rose-300"}>
+                          {totalRounded}%
                         </span>{" "}
-                        {list.length > 0 && total !== 100 && (
+                        {list.length > 0 && !isExact100 && (
                           <span className="text-rose-300">(Wajib 100%)</span>
                         )}
                       </p>

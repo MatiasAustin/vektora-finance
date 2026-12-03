@@ -1255,6 +1255,48 @@ where not exists (
     and t.amount = d.amount
 );
 
+-- ================= 6e. Pengeluaran baru WA 24 Nov–3 Des (17 baris) =================
+-- Dibaca dari WA FINANCE + PURCHASING 24 Nov–3 Des 2026 (browser check
+-- 3 Des 23:19 WIB, setelah Mattin login ulang WA Web). Sudah masuk sheet
+-- 4 Des 00:54 WIB via insert_approved.py (November baris 57-65, Desember
+-- baris 6-13). November 9 baris Rp858.500 (Sudah dibayar 73.500, Belum
+-- reimburse 785.000); Desember 8 baris Rp442.500 (semua Belum reimburse).
+-- Transfer ke Januar Rp300.000 (3 Des, dana bayar ongkir) BUKAN expense —
+-- tidak di-insert di sini, sama seperti transfer internal lainnya.
+-- "Talangan Kolana" Rp212.000 BUKAN uang WhereIsIt (akun Mayar bekas Kalana).
+-- JNE vs JNT terpisah (JNE Rp119.000 ke Ondi 19:15; JNT Rp104.000 ke DANA
+-- VA ...9520, 17:37) — Laporan Penjualan Agen Rp119.000 hanya rincian
+-- 5 order JNE, bukan item terpisah. Flazz 2 pcs + E-money 1 Rp150.000
+-- dibayar 3 Des malam (transfer blu baru dikirim Mattin).
+insert into public.transactions (brand_id, kind, txn_date, description, category, amount, payment_method, ref, notes, payment_status)
+select '11111111-1111-1111-1111-111111111111', 'expense', d.txn_date, d.description, d.category, d.amount, d.payment_method, null, d.notes, d.payment_status::payment_status
+from (values
+  ('2026-11-24'::date, 'Makan meeting (Pluto)', 'Operasional', 43000, null, 'WA PURCHASING 24/11 20:04 — reimburse pakai uang Januar (total 206.565). Sudah di-reimburse.', 'sudah_dibayar'),
+  ('2026-11-24'::date, 'Makan team produksi Kevin', 'Operasional', 30500, 'DANA', 'WA PURCHASING 24/11 20:03 — bukti transfer BCA ke DANA Rp30.500. Sudah di-reimburse.', 'sudah_dibayar'),
+  ('2026-11-26'::date, 'Tol (Meeting BA Agung)', 'Operasional', 100000, null, 'WA PURCHASING 27/11 12:33 — Meeting BA Agung.', 'belum_reimburse'),
+  ('2026-11-26'::date, 'Kopi + fotokopi (Meeting BA Agung)', 'Operasional', 123000, null, 'WA PURCHASING 27/11 12:33 — Meeting BA Agung.', 'belum_reimburse'),
+  ('2026-11-26'::date, 'Makan (Meeting BA Agung)', 'Operasional', 85000, 'QRIS', 'WA PURCHASING 27/11 12:33 — Meeting BA Agung. QRIS Rp85.000, 26 Nov 17:52 di rekening koran.', 'belum_reimburse'),
+  ('2026-11-26'::date, 'Aqua 2 (Meeting BA Agung)', 'Operasional', 14000, 'QRIS', 'WA PURCHASING 27/11 12:33 — Meeting BA Agung. QRIS Indomaret Rp14.000, 26 Nov 20:31.', 'belum_reimburse'),
+  ('2026-11-26'::date, 'Bensin (Meeting BA Agung)', 'Operasional', 200000, null, 'WA PURCHASING 27/11 12:33 — Meeting BA Agung. SPBU Rp200.000, 26 Nov 21:12.', 'belum_reimburse'),
+  ('2026-11-27'::date, 'Invoice KM Creative Studio (PDF)', null, 240000, null, 'WA PURCHASING 27/11 18:28 — PDF invoice dari KM Creative Studio ke Matias Austin Rp240.000; isi PDF belum dibaca, kategori + status bayar perlu dikonfirmasi.', 'belum_reimburse'),
+  ('2026-11-28'::date, 'Stiker A3', 'Bahan Baku', 23000, null, 'WA PURCHASING 28/11 13:37 — dibayar pakai uang Januar, perlu reimburse.', 'belum_reimburse'),
+  ('2026-12-02'::date, 'Lem Korea', 'Bahan Baku', 14500, null, 'WA PURCHASING 2/12 15:26 — 5.000+9.500.', 'belum_reimburse'),
+  ('2026-12-02'::date, 'Sticker label', 'Bahan Baku', 8000, null, 'WA PURCHASING 2/12 15:26.', 'belum_reimburse'),
+  ('2026-12-02'::date, 'Resin', 'Bahan Baku', 25000, 'blu', 'WA PURCHASING 2/12 15:25 — transfer blu ke Ferry Chandra.', 'belum_reimburse'),
+  ('2026-12-03'::date, 'Ongkir Salsabila', 'Operasional', 12000, 'blu', 'WA PURCHASING 3/12 11:29 — top-up DANA 11.000 + admin 1.000.', 'belum_reimburse'),
+  ('2026-12-03'::date, 'Ongkir JNE 5 pcs (via Ondi Suhandi)', 'Operasional', 119000, 'BCA', 'WA PURCHASING 3/12 19:21 — transfer ke Ondi Suhandi 19:15; Laporan Penjualan Agen: 5 order JNE total 119.000.', 'belum_reimburse'),
+  ('2026-12-03'::date, 'Ongkir JNT 5 pcs', 'Operasional', 104000, 'DANA', 'WA PURCHASING 3/12 19:21 — transfer ke DANA VA ...9520, 17:37.', 'belum_reimburse'),
+  ('2026-12-03'::date, 'Biteship (cek ongkir otomatis)', 'Operasional', 10000, 'QRIS', 'WA PURCHASING 3/12 23:25 — QRIS ke Biteship Jakarta Selatan.', 'belum_reimburse'),
+  ('2026-12-03'::date, 'Flazz 2 pcs + E-money 1', 'Bahan Baku', 150000, 'blu', 'WA PURCHASING 25/11 11:01 (foto pembelian Flazz); dibayar 3 Des malam, transfer blu baru dikirim Mattin.', 'belum_reimburse')
+) as d(txn_date, description, category, amount, payment_method, notes, payment_status)
+where not exists (
+  select 1 from public.transactions t
+  where t.kind = 'expense'
+    and t.txn_date = d.txn_date
+    and t.description = d.description
+    and t.amount = d.amount
+);
+
 commit;
 
 -- ============================================================
@@ -1262,15 +1304,27 @@ commit;
 -- ============================================================
 -- select * from public.v_brand_monthly_summary
 --   where brand_id = '11111111-1111-1111-1111-111111111111' and month = '2026-11';
--- Harus: income 4727845, expense_counted 2573718,
---        belum_reimburse 605423, net 2154127.
+-- Harus: income 4727845, expense_counted 2647218,
+--        belum_reimburse 1390423, net 2080627.
+--
+-- select * from public.v_brand_monthly_summary
+--   where brand_id = '11111111-1111-1111-1111-111111111111' and month = '2026-12';
+-- Harus: income 0, expense_counted 0,
+--        belum_reimburse 442500, net 0.
 --
 -- select count(*) filter (where kind = 'income') as income_rows,
 --        count(*) filter (where kind = 'expense') as expense_rows
 --   from public.transactions
 --   where brand_id = '11111111-1111-1111-1111-111111111111'
 --     and txn_date >= '2026-11-01' and txn_date < '2026-12-01';
--- Harus: income_rows 28, expense_rows 51.
+-- Harus: income_rows 28, expense_rows 60.
+--
+-- select count(*) filter (where kind = 'income') as income_rows,
+--        count(*) filter (where kind = 'expense') as expense_rows
+--   from public.transactions
+--   where brand_id = '11111111-1111-1111-1111-111111111111'
+--     and txn_date >= '2026-12-01' and txn_date < '2027-01-01';
+-- Harus: income_rows 0, expense_rows 8.
 --
 -- select count(*) as assets_rows, sum(total_price) as assets_total
 --   from public.assets
@@ -1288,5 +1342,5 @@ commit;
 --
 -- select * from public.v_investor_summary
 --   where brand_id = '11111111-1111-1111-1111-111111111111';
--- Harus: income_total 4727845, expense_counted_total 2573718,
+-- Harus: income_total 4727845, expense_counted_total 2647218,
 --        assets_total 16161043, company_debt 5380000.

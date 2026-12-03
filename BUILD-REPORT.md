@@ -769,3 +769,12 @@ Saldo Rp2.562.107 / Belum reimburse Rp605.423.
 PO, total Rp3.107.845; rekonsiliasi baru income 4.727.845, saldo
 2.562.107, 28 income + 48 expense = 76 baris) supaya saat Mattin
 menjalankan file final, app ikut sinkron dengan sheet.
+
+## Koreksi 3 Des 21:14 — 3 expense baru 25 Nov masuk final-setup.sql
+Saat cek pengeluaran terbaru, sheet November ternyata sudah berisi 3
+baris expense baru tanggal 25 Nov (masuk setelah sync 24 Nov):
+E-money Alfamart batch 3 Rp224.000, TripoAI Pro 6K Rp181.480
+(invoice DC2X6OCR-0002), fee BI FAST Rp2.500 — total Rp407.980.
+Ketiganya ditambahkan ke §6d final-setup.sql (12 baris, Rp1.370.836);
+rekonsiliasi baru: expense Rp2.573.718, saldo Rp2.154.127,
+28 income + 51 expense = 79 baris. Sheet Desember masih kosong.

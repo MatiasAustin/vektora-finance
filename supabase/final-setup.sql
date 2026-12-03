@@ -23,19 +23,20 @@
 --   4. SEED-LATEST (seed-latest-2026-11-24.sql): Afr + 20 income PO.
 --   5. MIGRASI (migration-dividend-payouts.sql): dividend_payouts
 --      + kolom bayar-hutang + perbaikan FK payslips.
---   6. SEED-WA TERKOREKSI (seed-wa-2026-11-24.sql): 9 expense,
+--   6. SEED-WA TERKOREKSI (seed-wa-2026-11-24.sql): 12 expense,
 --      0 income; 2 income double + 1 dana pribadi DIHAPUS (lihat §6).
 --
 -- REKONSILIASI SETELAH DIJALANKAN (WhereIsIt, Nov 2026):
 --   Income total               = Rp4.727.845
---   Pengeluaran terhitung      = Rp2.165.738
+--   Pengeluaran terhitung      = Rp2.573.718
 --   Belum reimburse            = Rp605.423
---   Saldo                      = Rp2.562.107
+--   Saldo                      = Rp2.154.127
 --   Aset                       = 3 baris (total Rp16.161.043)
 --   Hutang                     = 1 baris (Febri Rp5.380.000)
---   Transaksi Nov 2026         = 28 income + 48 expense = 76 baris
--- Cocok dengan sheet November 24 Nov 2026 (income sheet Rp4.727.845
--- setelah 3 order PO baru #26-#28 masuk 11:21 WIB).
+--   Transaksi Nov 2026         = 28 income + 51 expense = 79 baris
+-- Cocok dengan sheet November 3 Des 2026 (income sheet Rp4.727.845;
+-- 3 expense baru 25/11 — E-money batch 3, TripoAI, fee BI FAST —
+-- masuk sheet setelah sync 24 Nov, ketemu saat cek 3 Des).
 --
 -- PERBEDAAN DARI FILE LAMA (diperbaiki di sini):
 --   - Urutan CREATE TABLE diperbaiki (transactions dibuat SETELAH
@@ -1227,7 +1228,9 @@ where not exists (
 -- Channel 'mayar' di 6b tetap dibuat (Mayar adalah payment channel
 -- yang sah dipakai PT nanti) — yang dihapus hanya baris income ini.
 
--- ================= 6d. Pengeluaran baru (9 baris, Rp962.856) =================
+-- ================= 6d. Pengeluaran baru (12 baris, Rp1.370.836) =================
+-- 9 baris pertama dari WA 18-23 Nov (insert 24 Nov). 3 baris terakhir
+-- (25 Nov) masuk sheet setelah sync 24 Nov, ketemu saat cek 3 Des.
 insert into public.transactions (brand_id, kind, txn_date, description, category, amount, payment_method, ref, notes, payment_status)
 select '11111111-1111-1111-1111-111111111111', 'expense', d.txn_date, d.description, d.category, d.amount, d.payment_method, null, d.notes, 'sudah_dibayar'
 from (values
@@ -1239,7 +1242,10 @@ from (values
   ('2026-11-23'::date, 'Kartu E-money Indomaret 7 pcs (batch 2)', 'Bahan Baku', 280000, 'Transfer', 'WA PURCHASING 23/11 16:54-17:14 — PEMBELIAN BARU (Mattin 24/11), PO-WII-2026-11-001. Bukan 7 kartu 15-16 Nov yang sudah ada di sheet (refund Livin). Alur: bluGether -> Matias -> Januar.'),
   ('2026-11-23'::date, 'Filamen Elegoo PLA Black 1kg (urgent order)', 'Bahan Baku', 133065, 'Shopee', 'WA PURCHASING 23/11 23:45 — order Shopee urgent, Total Pesanan Rp133.065.'),
   ('2026-11-20'::date, 'Admin withdraw', 'Operasional', 5000, 'Transfer', 'WA FINANCE 20/11 12:40 — fee admin withdraw (Revenue 540.000 - Withdrawn 535.000).'),
-  ('2026-11-21'::date, 'Potongan Shopee (fee penarikan)', 'Operasional', 3000, 'Shopee', 'WA FINANCE 21/11 20:07-20:08 — fee penarikan Shopee Rp355.772, dipotong Rp3.000.')
+  ('2026-11-21'::date, 'Potongan Shopee (fee penarikan)', 'Operasional', 3000, 'Shopee', 'WA FINANCE 21/11 20:07-20:08 — fee penarikan Shopee Rp355.772, dipotong Rp3.000.'),
+  ('2026-11-25'::date, 'Kartu E-money 7 pcs (Alfamart, batch 3)', 'Bahan Baku', 224000, 'Tunai', 'Sheet 25/11 — struk Alfamart 13:28 + 13:29 (4x32.000 + 3x32.000). Kartu ke-8 Rp32.000 belum ke-input kasir, pending.'),
+  ('2026-11-25'::date, 'TripoAI Pro 6K Monthly', 'Operasional', 181480, 'blu Virtual Card', 'Sheet 25/11 — invoice DC2X6OCR-0002. Dipakai buat WhereIsIt juga + Fae/MOONIMO; kredit 5.420, habis 25 Des 2026.'),
+  ('2026-11-25'::date, 'Biaya transfer BI FAST (TripoAI)', 'Operasional', 2500, 'Transfer', 'Sheet 25/11 — Januar ke Matias (blu) buat bayar TripoAI; transfernya sendiri bukan expense, fee-nya aja.')
 ) as d(txn_date, description, category, amount, payment_method, notes)
 where not exists (
   select 1 from public.transactions t
@@ -1256,15 +1262,15 @@ commit;
 -- ============================================================
 -- select * from public.v_brand_monthly_summary
 --   where brand_id = '11111111-1111-1111-1111-111111111111' and month = '2026-11';
--- Harus: income 4727845, expense_counted 2165738,
---        belum_reimburse 605423, net 2562107.
+-- Harus: income 4727845, expense_counted 2573718,
+--        belum_reimburse 605423, net 2154127.
 --
 -- select count(*) filter (where kind = 'income') as income_rows,
 --        count(*) filter (where kind = 'expense') as expense_rows
 --   from public.transactions
 --   where brand_id = '11111111-1111-1111-1111-111111111111'
 --     and txn_date >= '2026-11-01' and txn_date < '2026-12-01';
--- Harus: income_rows 28, expense_rows 48.
+-- Harus: income_rows 28, expense_rows 51.
 --
 -- select count(*) as assets_rows, sum(total_price) as assets_total
 --   from public.assets
@@ -1282,5 +1288,5 @@ commit;
 --
 -- select * from public.v_investor_summary
 --   where brand_id = '11111111-1111-1111-1111-111111111111';
--- Harus: income_total 4727845, expense_counted_total 2165738,
+-- Harus: income_total 4727845, expense_counted_total 2573718,
 --        assets_total 16161043, company_debt 5380000.

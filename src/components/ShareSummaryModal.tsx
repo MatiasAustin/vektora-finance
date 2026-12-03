@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { computeFeeSplit, summarize } from "@/lib/types";
-import type { AssetRow, Brand, FeeSplitRow, LiabilityRow, TransactionRow } from "@/lib/types";
+import type { AssetRow, Brand, FeeSplitRow, LiabilityRow, Profile, TransactionRow } from "@/lib/types";
 import { formatDateID, formatIDR } from "@/lib/format";
 
 interface ShareSummaryModalProps {
@@ -13,6 +13,7 @@ interface ShareSummaryModalProps {
   assets: AssetRow[];
   liabilities: LiabilityRow[];
   feeSplits: FeeSplitRow[];
+  profiles?: Profile[];
   initialBrandId: string;
 }
 
@@ -43,6 +44,7 @@ export function ShareSummaryModal({
   assets,
   liabilities,
   feeSplits,
+  profiles = [],
   initialBrandId,
 }: ShareSummaryModalProps) {
   const [brandId, setBrandId] = useState(initialBrandId);
@@ -54,6 +56,12 @@ export function ShareSummaryModal({
   const [note, setNote] = useState("");
   const [customText, setCustomText] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const profileById = useMemo(() => {
+    const m = new Map<string, Profile>();
+    for (const p of profiles) m.set(p.id, p);
+    return m;
+  }, [profiles]);
 
   useEffect(() => {
     if (open) {
@@ -75,6 +83,15 @@ export function ShareSummaryModal({
   }, [txns, brandId, periodMode, fromDate, toDate]);
 
   const generatedText = useMemo(() => {
+    function recipientLabel(name: string, profileId?: string | null): string {
+      if (!profileId) return name;
+      const p = profileById.get(profileId);
+      const person = p ? p.full_name ?? p.email ?? "" : "";
+      if (!person) return name;
+      if (name.toLowerCase().includes(person.toLowerCase().split(" ")[0])) return name;
+      return `${name} — ${person}`;
+    }
+
     const todayStr = formatDateID(toISODate(new Date()));
     const activeBrand = brands.find((b) => b.id === brandId);
     const scopeLabel = activeBrand ? activeBrand.name : "Semua Brand (PT Vektora)";
@@ -144,19 +161,30 @@ export function ShareSummaryModal({
           ? feeSplits
           : feeSplits.filter((f) => f.brand_id === brandId);
       if (targetSplits.length > 0) {
-        lines.push("", "*Estimasi Pembagian Fee & Dividen*");
+        lines.push("", "*Detail Pembagian Dividen & Management Fee*");
         for (const sp of targetSplits) {
           const bName = brands.find((b) => b.id === sp.brand_id)?.name ?? sp.brands?.name ?? "Brand";
           const bNet = summarize(scopedTxns.filter((t) => t.brand_id === sp.brand_id)).net;
           const fee = computeFeeSplit(bNet, sp);
           if (bNet <= 0) {
-            lines.push(`• ${bName}: NP ≤ Rp0 (distribusi Rp0)`);
+            lines.push(`• *${bName}* (NP ${formatIDR(bNet)}): Distribusi Rp0 (laba ≤ Rp0)`);
           } else {
             lines.push(
-              `• *${bName}* (${sp.dividend_pct}/${sp.management_fee_pct}/${sp.retained_pct}): Dividen ${formatIDR(
-                fee.dividend
-              )} · Mgmt Fee ${formatIDR(fee.managementFee)} · Ditahan ${formatIDR(fee.retained)}`
+              `• *${bName}* (NP ${formatIDR(bNet)} · Skema ${sp.dividend_pct}/${sp.management_fee_pct}/${sp.retained_pct}):`
             );
+            lines.push(`  _Dividen (${sp.dividend_pct}% = ${formatIDR(fee.dividend)}):_`);
+            if (fee.dividendBreakdown.length > 0) {
+              for (const r of fee.dividendBreakdown) {
+                lines.push(`    - ${recipientLabel(r.name, r.profile_id)} (${r.pct}%): ${formatIDR(r.amount)}`);
+              }
+            }
+            lines.push(`  _Management Fee (${sp.management_fee_pct}% = ${formatIDR(fee.managementFee)}):_`);
+            if (fee.feeBreakdown.length > 0) {
+              for (const r of fee.feeBreakdown) {
+                lines.push(`    - ${recipientLabel(r.name, r.profile_id)} (${r.pct}%): ${formatIDR(r.amount)}`);
+              }
+            }
+            lines.push(`  _Laba Ditahan (${sp.retained_pct}%):_ ${formatIDR(fee.retained)}`);
           }
         }
       }
@@ -168,7 +196,7 @@ export function ShareSummaryModal({
 
     lines.push("", "_Direkap melalui Vektora Finance_");
     return lines.join("\n");
-  }, [brands, brandId, periodMode, fromDate, toDate, scopedTxns, assets, liabilities, feeSplits, includeAssetsDebt, includeFeeSplit, note]);
+  }, [brands, brandId, periodMode, fromDate, toDate, scopedTxns, assets, liabilities, feeSplits, profileById, includeAssetsDebt, includeFeeSplit, note]);
 
   if (!open) return null;
 

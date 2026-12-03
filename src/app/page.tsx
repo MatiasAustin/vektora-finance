@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import { computeFeeSplit, fixedCostOpex, summarize } from "@/lib/types";
-import type { AssetRow, Brand, EmployeeRow, FeeSplitRow, LiabilityRow, TransactionRow } from "@/lib/types";
+import type { AssetRow, Brand, EmployeeRow, FeeSplitRow, LiabilityRow, Profile, TransactionRow } from "@/lib/types";
 import { formatDateID, formatIDR } from "@/lib/format";
 import { BrandSelect, Card, EmptySupabase, StatCard } from "@/components/ui";
 import { ShareSummaryModal } from "@/components/ShareSummaryModal";
@@ -19,6 +19,7 @@ export default function DashboardPage() {
   const [liabilities, setLiabilities] = useState<LiabilityRow[]>([]);
   const [employees, setEmployees] = useState<EmployeeRow[]>([]);
   const [feeSplits, setFeeSplits] = useState<FeeSplitRow[]>([]);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
   const [brandId, setBrandId] = useState("all");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -32,7 +33,7 @@ export default function DashboardPage() {
       setLoading(false);
       return;
     }
-    const [b, t, a, l, e, f] = await Promise.all([
+    const [b, t, a, l, e, f, p] = await Promise.all([
       sb.from("brands").select("*").eq("is_active", true).order("name"),
       sb
         .from("transactions")
@@ -43,6 +44,7 @@ export default function DashboardPage() {
       sb.from("liabilities").select("*, brands(name)"),
       sb.from("employees").select("*, brands(name)").eq("is_active", true),
       sb.from("fee_splits").select("*, brands(name)"),
+      sb.from("profiles").select("*").eq("active", true).order("full_name"),
     ]);
     const firstError = [b, t, a, l, e, f].find((r) => r.error)?.error;
     if (firstError) {
@@ -56,6 +58,7 @@ export default function DashboardPage() {
     if (l.data) setLiabilities(l.data as LiabilityRow[]);
     if (e.data) setEmployees(e.data as EmployeeRow[]);
     if (f.data) setFeeSplits(f.data as FeeSplitRow[]);
+    if (p.data) setProfiles(p.data as Profile[]);
     setLastLoadedAt(new Date());
     setLoading(false);
   }, []);
@@ -708,6 +711,7 @@ export default function DashboardPage() {
         assets={assets}
         liabilities={liabilities}
         feeSplits={feeSplits}
+        profiles={profiles}
         initialBrandId={brandId}
       />
     </div>

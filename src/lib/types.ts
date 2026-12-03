@@ -118,15 +118,15 @@ export function countedAmount(t: { kind: TransactionKind; amount: number; paymen
 }
 
 /**
- * KOREKSI 24 Nov 2026 (Mattin): pembayaran hutang TIDAK BOLEH double count.
- * Aset yang dibeli lewat hutang (mis. printer P2S) SUDAH tercatat sebagai
- * aset. Cicilan yang dibayar HANYA mengurangi hutang — cicilan itu BUKAN
- * pengeluaran operasional: tidak masuk total pengeluaran, tidak mengurangi
- * laba, dan tidak menambah total nilai aset. Ini pergerakan neraca (kas
- * berkurang, hutang berkurang), bukan beban. Karena itu expense yang punya
- * liability_id terisi DIKECUALIKAN dari expense & net — perlakuannya sama
- * seperti Belum reimburse: dicatat, tapi tidak masuk hitungan. View SQL
- * v_brand_monthly_summary mengikuti aturan yang sama.
+ * Aturan ringkasan kas & laba (NP):
+ * - `expense` hanya menghitung pengeluaran operasional (OPEX) yang sudah dibayar
+ *   (`!t.liability_id`) agar pembayaran hutang tidak masuk kategori OPEX.
+ * - `debtPaid` menghitung pembayaran/cicilan hutang yang sudah dibayar
+ *   (`Boolean(t.liability_id)`).
+ * - `net` (Saldo / Net Profit) = `income - expense - debtPaid`, sehingga
+ *   bayar hutang tetap mengurangi saldo & NP meski bukan OPEX.
+ * - `belumReimburse` dicatat tapi tidak mengurangi saldo sampai direimburse.
+ * View SQL v_brand_monthly_summary mengikuti aturan yang sama.
  */
 export function summarize(transactions: TransactionRow[]) {
   const income = transactions
@@ -135,11 +135,14 @@ export function summarize(transactions: TransactionRow[]) {
   const expenseCounted = transactions
     .filter((t) => t.kind === "expense" && !t.liability_id)
     .reduce((s, t) => s + countedAmount(t), 0);
+  const debtPaid = transactions
+    .filter((t) => t.kind === "expense" && Boolean(t.liability_id))
+    .reduce((s, t) => s + countedAmount(t), 0);
   const belumReimburse = transactions
     .filter((t) => t.kind === "expense" && t.payment_status === "belum_reimburse")
     .reduce((s, t) => s + t.amount, 0);
-  const net = income - expenseCounted;
-  return { income, expense: expenseCounted, belumReimburse, net };
+  const net = income - expenseCounted - debtPaid;
+  return { income, expense: expenseCounted, debtPaid, belumReimburse, net };
 }
 
 /**

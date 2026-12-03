@@ -563,7 +563,12 @@ function TransactionsContent() {
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Income" value={formatIDR(sum.income)} tone="positive" />
-        <StatCard label="Pengeluaran Terhitung" value={formatIDR(sum.expense)} tone="negative" />
+        <StatCard
+          label="Pengeluaran OPEX"
+          value={formatIDR(sum.expense)}
+          sub={sum.debtPaid > 0 ? `+ Bayar hutang ${formatIDR(sum.debtPaid)}` : undefined}
+          tone="negative"
+        />
         <StatCard label="Belum Reimburse" value={formatIDR(sum.belumReimburse)} tone="warning" />
         <StatCard label="Saldo Bersih" value={formatIDR(sum.net)} />
       </div>
@@ -811,7 +816,7 @@ function TransactionsContent() {
 
         <p className="mt-3 text-xs text-slate-400">
           {mode === "debt"
-            ? "Cicilan hutang otomatis mengurangi sisa hutang terkait dan tidak dihitung dua kali sebagai beban operasional."
+            ? "Cicilan hutang otomatis mengurangi sisa hutang terkait serta mengurangi saldo & NP (tidak masuk kategori biaya OPEX)."
             : mode === "income"
             ? "Pemasukan otomatis berstatus lunas dan menambah laba bersih brand."
             : "Pengeluaran berstatus Belum reimburse dicatat sebagai antrean dan baru masuk total setelah diklik Tandai Reimburse."}

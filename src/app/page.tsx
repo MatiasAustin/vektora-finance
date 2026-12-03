@@ -333,8 +333,14 @@ export default function DashboardPage() {
             <span className="text-sm font-bold text-blue-200/55">,00</span>
           </div>
           <p className="mt-1.5 text-xs text-blue-100/80">
-            Income <b className="text-white">{formatIDR(sum.income)}</b> · Pengeluaran{" "}
-            <b className="text-white">{formatIDR(sum.expense)}</b> · Belum reimburse{" "}
+            Income <b className="text-white">{formatIDR(sum.income)}</b> · OPEX{" "}
+            <b className="text-white">{formatIDR(sum.expense)}</b>
+            {sum.debtPaid > 0 && (
+              <>
+                {" "}· Bayar Hutang <b className="text-blue-200">{formatIDR(sum.debtPaid)}</b>
+              </>
+            )}{" "}
+            · Belum reimburse{" "}
             <b className="text-amber-200">{formatIDR(sum.belumReimburse)}</b>
           </p>
         </div>
@@ -376,7 +382,7 @@ export default function DashboardPage() {
         <div className="no-scrollbar flex gap-3.5 overflow-x-auto pb-2">
           {/* Kartu tiap brand bergaya kartu bank glossy Finora */}
           {brands.map((b, idx) => {
-            const bSum = perBrandSummary.get(b.id) ?? { income: 0, expense: 0, belumReimburse: 0, net: 0 };
+            const bSum = perBrandSummary.get(b.id) ?? { income: 0, expense: 0, debtPaid: 0, belumReimburse: 0, net: 0 };
             const bSplit = feeSplits.find((f) => f.brand_id === b.id);
             const isSelected = brandId === b.id;
             const codeTail = b.slug.slice(0, 4).toUpperCase().padEnd(4, "0");
@@ -489,7 +495,12 @@ export default function DashboardPage() {
       {/* 4 Metrik Ringkas */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Total Income" value={formatIDR(sum.income)} sub="Pemasukan terhitung" tone="positive" />
-        <StatCard label="Pengeluaran Lunas" value={formatIDR(sum.expense)} sub="Sudah dibayar saja" tone="negative" />
+        <StatCard
+          label="Pengeluaran OPEX"
+          value={formatIDR(sum.expense)}
+          sub={sum.debtPaid > 0 ? `+ Bayar hutang ${formatIDR(sum.debtPaid)}` : "OPEX sudah dibayar"}
+          tone="negative"
+        />
         <StatCard label="Nilai Aset" value={formatIDR(totalAssets)} sub="Printer, bahan, inventaris" />
         <StatCard label="Hutang Perusahaan" value={formatIDR(companyDebt)} sub="Di luar hutang investor" tone="warning" />
       </div>

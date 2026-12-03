@@ -439,8 +439,8 @@ export default function FeeSplitPage() {
       {/* Ringkasan Laba Per Brand */}
       <Card>
         <p className="text-xs text-blue-100/80">
-          Laba bersih dihitung <b className="text-white">terpisah per brand</b> (Income − Pengeluaran Lunas; Belum
-          reimburse &amp; cicilan hutang tidak mengurangi laba). <b className="text-amber-200">Bila laba ≤ Rp0, distribusi otomatis Rp0.</b>
+          Laba bersih dihitung <b className="text-white">terpisah per brand</b> (Income − Pengeluaran OPEX Lunas − Bayar
+          Hutang; Belum reimburse tidak mengurangi laba). <b className="text-amber-200">Bila laba ≤ Rp0, distribusi otomatis Rp0.</b>
         </p>
         <ul className="mt-3 space-y-2 text-xs">
           {visibleSplits.map((s) => {
@@ -453,7 +453,8 @@ export default function FeeSplitPage() {
                 <span className="font-bold text-white">{s.brands?.name}</span>
                 <span className="text-xs text-slate-300">
                   Laba Bersih: <b className="text-emerald-300">{formatIDR(bs.net)}</b> (Income{" "}
-                  {formatIDR(bs.income)} − Pengeluaran {formatIDR(bs.expense)})
+                  {formatIDR(bs.income)} − OPEX {formatIDR(bs.expense)}
+                  {bs.debtPaid > 0 ? ` − Bayar Hutang ${formatIDR(bs.debtPaid)}` : ""})
                 </span>
               </li>
             );

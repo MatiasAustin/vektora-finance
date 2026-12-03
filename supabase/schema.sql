@@ -317,10 +317,10 @@ create index if not exists idx_payslip_employee on public.payslips (employee_id)
 create index if not exists idx_payslip_status on public.payslips (status);
 
 -- ---------- View: ringkasan bulanan per brand (Belum reimburse excluded) ----------
--- KOREKSI 24 Nov 2026 (Mattin): pembayaran hutang (liability_id terisi)
--- DIKECUALIKAN dari expense_counted & net — cicilan bukan beban
--- operasional, hanya mengurangi hutang (anti double count: asetnya sudah
--- tercatat). Lihat juga summarize() di src/lib/types.ts.
+-- Pembayaran hutang (liability_id terisi) BUKAN biaya operasional (OPEX),
+-- sehingga tetap dipisahkan dari expense_counted, namun TETAP mengurangi
+-- net (saldo / NP) dan tercatat di kolom debt_paid. Lihat juga summarize()
+-- di src/lib/types.ts.
 create or replace view public.v_brand_monthly_summary as
 select
   brand_id,
@@ -329,7 +329,8 @@ select
   sum(case when kind = 'expense' and payment_status = 'sudah_dibayar' and liability_id is null then amount else 0 end) as expense_counted,
   sum(case when kind = 'expense' and payment_status = 'belum_reimburse' then amount else 0 end) as belum_reimburse,
   sum(case when kind = 'income' then amount else 0 end)
-    - sum(case when kind = 'expense' and payment_status = 'sudah_dibayar' and liability_id is null then amount else 0 end) as net
+    - sum(case when kind = 'expense' and payment_status = 'sudah_dibayar' then amount else 0 end) as net,
+  sum(case when kind = 'expense' and payment_status = 'sudah_dibayar' and liability_id is not null then amount else 0 end) as debt_paid
 from public.transactions
 group by brand_id, to_char(txn_date, 'YYYY-MM');
 
@@ -355,7 +356,8 @@ select
   coalesce((select sum(total_price) from public.assets a where a.brand_id = b.id), 0) as assets_total,
   coalesce((select sum(remaining_amount) from public.liabilities l where l.brand_id = b.id and l.paid_by = 'company'), 0) as company_debt,
   coalesce((select sum(amount) from public.transactions t where t.brand_id = b.id and t.kind = 'income'), 0) as income_total,
-  coalesce((select sum(amount) from public.transactions t where t.brand_id = b.id and t.kind = 'expense' and t.payment_status = 'sudah_dibayar' and t.liability_id is null), 0) as expense_counted_total
+  coalesce((select sum(amount) from public.transactions t where t.brand_id = b.id and t.kind = 'expense' and t.payment_status = 'sudah_dibayar' and t.liability_id is null), 0) as expense_counted_total,
+  coalesce((select sum(amount) from public.transactions t where t.brand_id = b.id and t.kind = 'expense' and t.payment_status = 'sudah_dibayar' and t.liability_id is not null), 0) as debt_paid_total
 from public.brands b;
 
 -- ---------- RLS (sederhana tapi nyata) ----------

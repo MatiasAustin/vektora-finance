@@ -1304,6 +1304,23 @@ where not exists (
     and t.amount = d.amount
 );
 
+-- ================= 6f. Koreksi Status Bayar 5 baris Desember =================
+-- Mattin 4 Des 01:27: kelima item ini SUDAH DIBAYAR langsung — transaksinya
+-- masuk langsung dari mereka (Tias/Januar) dan dibayar langsung, jadi
+-- tidak masuk antrean reimburse. Di sheet Desember statusnya diubah
+-- Belum reimburse -> Sudah dibayar 4 Des 01:27 WIB; di app mereka sudah
+-- tidak muncul di filter Belum reimburse. UPDATE ini mengikuti pola §5:
+-- flip status + reimbursed_at = now() (sama seperti tombol Reimburse di
+-- app) bila masih Belum reimburse, supaya re-run file ini di DB yang
+-- sudah berisi §6e tetap konsisten (INSERT §6e tidak meng-update baris
+-- yang sudah ada karena NOT EXISTS). Baris reimbursements TIDAK dibuat
+-- di sini — kalau dibayar via tombol app, barisnya sudah ada di sana.
+update public.transactions
+set payment_status = 'sudah_dibayar', reimbursed_at = now()
+where kind = 'expense'
+  and description in ('Ongkir Salsabila', 'Ongkir JNE 5 pcs (via Ondi Suhandi)', 'Ongkir JNT 5 pcs', 'Biteship (cek ongkir otomatis)', 'Flazz 2 pcs + E-money 1')
+  and payment_status = 'belum_reimburse';
+
 commit;
 
 -- ============================================================
@@ -1316,8 +1333,8 @@ commit;
 --
 -- select * from public.v_brand_monthly_summary
 --   where brand_id = '11111111-1111-1111-1111-111111111111' and month = '2026-12';
--- Harus: income 0, expense_counted 0,
---        belum_reimburse 442500, net 0.
+-- Harus: income 0, expense_counted 395000,
+--        belum_reimburse 47500, net -395000.
 --
 -- select count(*) filter (where kind = 'income') as income_rows,
 --        count(*) filter (where kind = 'expense') as expense_rows
@@ -1349,5 +1366,5 @@ commit;
 --
 -- select * from public.v_investor_summary
 --   where brand_id = '11111111-1111-1111-1111-111111111111';
--- Harus: income_total 5508237, expense_counted_total 2647218,
+-- Harus: income_total 5508237, expense_counted_total 3042218,
 --        assets_total 16161043, company_debt 5380000.

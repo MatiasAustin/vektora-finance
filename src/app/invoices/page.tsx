@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import type { Brand, TransactionRow } from "@/lib/types";
-import { formatDateID, formatIDR } from "@/lib/format";
+import { formatDateID, formatIDR, printWithTitle } from "@/lib/format";
 import { AccessDenied, Card, EmptySupabase } from "@/components/ui";
 import { canEdit, canViewOperations, useAuth } from "@/lib/auth";
 import { useBrandsChannels } from "@/lib/useData";
@@ -197,7 +197,13 @@ function InvoicesContent() {
           </Link>
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() =>
+              printWithTitle(
+                `Invoice - ${invoiceNo || invoiceDate} - ${activeBrand?.name ?? "Vektora"}${
+                  customerName && customerName !== "Pelanggan / Klien" ? ` - ${customerName}` : ""
+                }`
+              )
+            }
             className="rounded-xl bg-blue-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-lg shadow-blue-600/30 hover:bg-blue-500"
           >
             🖨 Cetak / Simpan PDF
@@ -437,7 +443,13 @@ function InvoicesContent() {
           <div className="flex flex-wrap gap-2 pt-2">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() =>
+                printWithTitle(
+                  `Invoice - ${invoiceNo || invoiceDate} - ${activeBrand?.name ?? "Vektora"}${
+                    customerName && customerName !== "Pelanggan / Klien" ? ` - ${customerName}` : ""
+                  }`
+                )
+              }
               className="flex-1 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow shadow-blue-600/30 hover:bg-blue-500"
             >
               🖨 Cetak / PDF

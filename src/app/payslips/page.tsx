@@ -6,7 +6,7 @@ import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import { canEdit, canViewPayslips, useAuth } from "@/lib/auth";
 import { managementFeeFromPayslips, opexFromPayslips, payslipTotals } from "@/lib/types";
 import type { Brand, EmployeeRow, PayrollPeriod, Payslip, PayslipLine } from "@/lib/types";
-import { formatDateID, formatIDR } from "@/lib/format";
+import { formatDateID, formatIDR, printWithTitle } from "@/lib/format";
 import { AccessDenied, BrandSelect, Card, EmptySupabase, ReadOnlyNotice, StatCard } from "@/components/ui";
 import { useBrandsChannels } from "@/lib/useData";
 import { getBrandLogo } from "@/lib/brandLogo";
@@ -550,7 +550,13 @@ export default function PayslipsPage() {
               {/* Action Toolbar */}
               <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-white/10 pt-4 print:hidden">
                 <button
-                  onClick={() => window.print()}
+                  onClick={() =>
+                    printWithTitle(
+                      `Slip Gaji - ${slipName(selected)}${
+                        selected.payroll_periods?.period ? ` - ${selected.payroll_periods.period}` : ""
+                      }`
+                    )
+                  }
                   className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow shadow-blue-600/30 hover:bg-blue-500"
                 >
                   🖨 Cetak / Simpan PDF

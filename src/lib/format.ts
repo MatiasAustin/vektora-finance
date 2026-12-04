@@ -12,3 +12,23 @@ export function formatDateID(iso: string | null | undefined): string {
 export function monthKey(iso: string): string {
   return iso.slice(0, 7); // YYYY-MM
 }
+
+/**
+ * Cetak / Simpan PDF dengan nama file otomatis sesuai peruntukan
+ * (browser memakai document.title sebagai nama default file PDF).
+ */
+export function printWithTitle(rawTitle: string): void {
+  if (typeof window === "undefined") return;
+  const prevTitle = document.title;
+  const safe = rawTitle
+    .replace(/[\\/:*?"<>|]+/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (safe) document.title = safe;
+
+  const restore = () => {
+    document.title = prevTitle;
+  };
+  window.addEventListener("afterprint", restore, { once: true });
+  window.print();
+}

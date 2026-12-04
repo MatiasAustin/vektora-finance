@@ -5,7 +5,7 @@ import Link from "next/link";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import { aggregateFeeSplitByPerson, computeFeeSplit, latestFeeSplitsByBrand, summarize } from "@/lib/types";
 import type { Brand, DividendPayout, FeeSplitRow, Profile, TransactionRow } from "@/lib/types";
-import { formatDateID, formatIDR } from "@/lib/format";
+import { formatDateID, formatIDR, printWithTitle } from "@/lib/format";
 import { AccessDenied, BrandSelect, Card, EmptySupabase, ReadOnlyNotice } from "@/components/ui";
 import { canEdit, canEditFeeSplit, canViewOperations, ROLE_LABELS, useAuth } from "@/lib/auth";
 import { useBrandsChannels } from "@/lib/useData";
@@ -1145,7 +1145,13 @@ export default function FeeSplitPage() {
               </div>
               <div className="mt-5 flex flex-wrap gap-2 border-t border-white/10 pt-3 print:hidden">
                 <button
-                  onClick={() => window.print()}
+                  onClick={() =>
+                    printWithTitle(
+                      `Slip Dividen ${selectedPayout.year} - ${payoutLabel || selectedPayout.recipient_name}${
+                        selectedPayout.brands?.name ? ` - ${selectedPayout.brands.name}` : ""
+                      }`
+                    )
+                  }
                   className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white"
                 >
                   🖨 Cetak Slip
@@ -1372,7 +1378,19 @@ export default function FeeSplitPage() {
               </div>
               <div className="mt-5 flex flex-wrap gap-2 border-t border-white/10 pt-3 print:hidden">
                 <button
-                  onClick={() => window.print()}
+                  onClick={() => {
+                    const kindLabel =
+                      personSlipData.feeRoles.length > 0 && personSlipData.divRoles.length > 0
+                        ? "Slip Management Fee & Dividen"
+                        : personSlipData.divRoles.length > 0
+                        ? "Slip Dividen"
+                        : "Slip Management Fee";
+                    const brandLabel = personSlipData.scopeBrand ? personSlipData.scopeBrand.name : "Semua Brand";
+                    const periodTag = slipPeriodMode === "all" ? "Kumulatif" : feeSlipMonth;
+                    printWithTitle(
+                      `${kindLabel} - ${personSlipData.person.displayName} - ${brandLabel} - ${periodTag}`
+                    );
+                  }}
                   className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white"
                 >
                   🖨 Cetak Slip

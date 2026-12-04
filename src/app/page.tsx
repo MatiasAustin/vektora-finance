@@ -119,7 +119,7 @@ export default function DashboardPage() {
     let best: FeeSplitRow | undefined;
     let bestNet = -Infinity;
     for (const f of feeSplits) {
-      const n = perBrandSummary.get(f.brand_id)?.net ?? 0;
+      const n = perBrandSummary.get(f.brand_id)?.operatingProfit ?? 0;
       if (n > bestNet) {
         bestNet = n;
         best = f;
@@ -129,7 +129,7 @@ export default function DashboardPage() {
   }, [feeSplits, brandId, perBrandSummary]);
 
   const activeSplitNet = useMemo(
-    () => (activeSplit ? perBrandSummary.get(activeSplit.brand_id)?.net ?? 0 : 0),
+    () => (activeSplit ? perBrandSummary.get(activeSplit.brand_id)?.operatingProfit ?? 0 : 0),
     [activeSplit, perBrandSummary]
   );
   const fee = useMemo(
@@ -344,6 +344,11 @@ export default function DashboardPage() {
               <>
                 {" "}· Bayar Hutang <b className="text-blue-200">{formatIDR(sum.debtPaid)}</b>
               </>
+            )}
+            {sum.feePaid > 0 && (
+              <>
+                {" "}· Fee Dibayar <b className="text-emerald-200">{formatIDR(sum.feePaid)}</b>
+              </>
             )}{" "}
             · Belum reimburse{" "}
             <b className="text-amber-200">{formatIDR(sum.belumReimburse)}</b>
@@ -402,7 +407,15 @@ export default function DashboardPage() {
         <div className="no-scrollbar flex gap-3.5 overflow-x-auto pb-2">
           {/* Kartu tiap brand bergaya kartu bank glossy Finora */}
           {brands.map((b, idx) => {
-            const bSum = perBrandSummary.get(b.id) ?? { income: 0, expense: 0, debtPaid: 0, belumReimburse: 0, net: 0 };
+            const bSum = perBrandSummary.get(b.id) ?? {
+              income: 0,
+              expense: 0,
+              debtPaid: 0,
+              feePaid: 0,
+              belumReimburse: 0,
+              operatingProfit: 0,
+              net: 0,
+            };
             const bSplit = feeSplits.find((f) => f.brand_id === b.id);
             const isSelected = brandId === b.id;
             const codeTail = b.slug.slice(0, 4).toUpperCase().padEnd(4, "0");

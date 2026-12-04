@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import { aggregateFeeSplitByPerson, computeFeeSplit, latestFeeSplitsByBrand, summarize } from "@/lib/types";
-import type { Brand, DividendPayout, FeeSplitRow, Profile, TransactionRow } from "@/lib/types";
+import type { Brand, DividendPayout, FeeSplitRow, PersonPayoutSummary, Profile, TransactionRow } from "@/lib/types";
 import { formatDateID, formatIDR, printWithTitle } from "@/lib/format";
 import { AccessDenied, BrandSelect, Card, EmptySupabase, ReadOnlyNotice } from "@/components/ui";
 import { canEdit, canEditFeeSplit, canViewOperations, ROLE_LABELS, useAuth } from "@/lib/auth";
@@ -33,6 +33,7 @@ export default function FeeSplitPage() {
   const [brandId, setBrandId] = useState("all");
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState("");
+  const [payingKey, setPayingKey] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, { dividend: RecipientDraft[]; fee: RecipientDraft[] }>>({});
   const [pctDrafts, setPctDrafts] = useState<Record<string, SplitPctDraft>>({});
   const [year, setYear] = useState(2026);
@@ -136,18 +137,123 @@ export default function FeeSplitPage() {
     [txns]
   );
   const totalNet = useMemo(
-    () => visibleSplits.reduce((s, sp) => s + brandSum(sp.brand_id).net, 0),
+    () => visibleSplits.reduce((s, sp) => s + brandSum(sp.brand_id).operatingProfit, 0),
     [visibleSplits, brandSum]
   );
 
   const perPersonTotals = useMemo(() => {
     const items = visibleSplits.map((sp) => ({
       brandName: brands.find((b) => b.id === sp.brand_id)?.name ?? sp.brands?.name ?? "Brand",
-      netProfit: brandSum(sp.brand_id).net,
+      netProfit: brandSum(sp.brand_id).operatingProfit,
       split: sp,
     }));
     return aggregateFeeSplitByPerson(items, profiles);
   }, [visibleSplits, brands, brandSum, profiles]);
+
+  // Total Management Fee yang sudah dibayar per (brand_id, personKey)
+  const paidFeeByBrandPerson = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const t of txns) {
+      if (
+        t.kind === "expense" &&
+        t.payment_status === "sudah_dibayar" &&
+        t.ref?.startsWith("MFEE|")
+      ) {
+        const key = `${t.brand_id}|${t.ref.slice(5)}`;
+        m.set(key, (m.get(key) ?? 0) + t.amount);
+      }
+    }
+    return m;
+  }, [txns]);
+
+  function getPersonFeeStatus(p: PersonPayoutSummary) {
+    const byBrand = new Map<string, { brandId: string; brandName: string; amount: number; roles: string[] }>();
+    for (const r of p.roles) {
+      if (r.kind !== "management_fee") continue;
+      const cur = byBrand.get(r.brandId) ?? {
+        brandId: r.brandId,
+        brandName: r.brandName,
+        amount: 0,
+        roles: [],
+      };
+      cur.amount += r.amount;
+      cur.roles.push(r.roleName);
+      byBrand.set(r.brandId, cur);
+    }
+    let alreadyPaid = 0;
+    let remaining = 0;
+    const brandBreakdown: {
+      brandId: string;
+      brandName: string;
+      total: number;
+      paid: number;
+      remaining: number;
+      roles: string[];
+    }[] = [];
+    for (const entry of byBrand.values()) {
+      const paid = paidFeeByBrandPerson.get(`${entry.brandId}|${p.key}`) ?? 0;
+      const rem = Math.max(0, entry.amount - paid);
+      alreadyPaid += Math.min(paid, entry.amount);
+      remaining += rem;
+      brandBreakdown.push({
+        brandId: entry.brandId,
+        brandName: entry.brandName,
+        total: entry.amount,
+        paid,
+        remaining: rem,
+        roles: entry.roles,
+      });
+    }
+    return { alreadyPaid, remaining, brandBreakdown };
+  }
+
+  async function payPersonFee(p: PersonPayoutSummary) {
+    if (!editable || payingKey) return;
+    const { remaining, brandBreakdown } = getPersonFeeStatus(p);
+    const toPay = brandBreakdown.filter((b) => b.remaining > 0);
+    if (remaining <= 0 || toPay.length === 0) return;
+
+    const ok = window.confirm(
+      `Tandai PAID Management Fee untuk ${p.displayName} sebesar ${formatIDR(remaining)}?\n\n` +
+        `Transaksi pengeluaran "Management Fee" akan otomatis dicatat sehingga saldo kas langsung berkurang.`
+    );
+    if (!ok) return;
+
+    const sb = getSupabase();
+    if (!sb) return;
+    setPayingKey(p.key);
+    setMsg("");
+
+    const today = new Date().toISOString().slice(0, 10);
+    const rows = toPay.map((b) => ({
+      brand_id: b.brandId,
+      channel_id: null,
+      kind: "expense",
+      txn_date: today,
+      description: `Management Fee: ${p.displayName} (${b.roles.join(", ")})`,
+      category: "Management Fee",
+      amount: b.remaining,
+      payment_method: "Transfer",
+      ref: `MFEE|${p.key}`,
+      notes: "Pembayaran Management Fee dari halaman Pembagian Fee",
+      payment_status: "sudah_dibayar",
+      reimbursed_at: null,
+      liability_id: null,
+    }));
+
+    const { error } = await sb.from("transactions").insert(rows);
+    setPayingKey(null);
+    if (error) {
+      setMsg("Gagal mencatat pembayaran fee: " + error.message);
+      return;
+    }
+    setMsg(
+      `Management Fee untuk ${p.displayName} sebesar ${formatIDR(
+        remaining
+      )} berhasil dibayar (Paid). Saldo kas otomatis berkurang.`
+    );
+    await load();
+  }
 
   async function createDefaultSplit(b: Brand) {
     if (!canEditFeeSplit(role)) return;
@@ -208,7 +314,7 @@ export default function FeeSplitPage() {
     [yearTxns]
   );
   const annualFee = useMemo(
-    () => (s: FeeSplitRow) => computeFeeSplit(annualSum(s.brand_id).net, s),
+    () => (s: FeeSplitRow) => computeFeeSplit(annualSum(s.brand_id).operatingProfit, s),
     [annualSum]
   );
   const payoutsFor = useMemo(
@@ -337,7 +443,7 @@ export default function FeeSplitPage() {
     const sourceTxns = slipPeriodMode === "all" ? txns : monthTxns;
     const items = targetSplits.map((sp) => ({
       brandName: brands.find((b) => b.id === sp.brand_id)?.name ?? sp.brands?.name ?? "Brand",
-      netProfit: summarize(sourceTxns.filter((t) => t.brand_id === sp.brand_id)).net,
+      netProfit: summarize(sourceTxns.filter((t) => t.brand_id === sp.brand_id)).operatingProfit,
       split: sp,
     }));
     const person = aggregateFeeSplitByPerson(items, profiles).find(
@@ -556,15 +662,21 @@ export default function FeeSplitPage() {
               >
                 <span className="font-bold text-white">{s.brands?.name}</span>
                 <span className="text-xs text-slate-300">
-                  Laba Bersih: <b className="text-emerald-300">{formatIDR(bs.net)}</b> (Income{" "}
+                  Laba Bersih (NP): <b className="text-emerald-300">{formatIDR(bs.operatingProfit)}</b> (Income{" "}
                   {formatIDR(bs.income)} − OPEX {formatIDR(bs.expense)}
                   {bs.debtPaid > 0 ? ` − Bayar Hutang ${formatIDR(bs.debtPaid)}` : ""})
+                  {bs.feePaid > 0 ? (
+                    <>
+                      {" "}· Fee Dibayar: <b className="text-blue-300">{formatIDR(bs.feePaid)}</b> · Sisa Saldo Kas:{" "}
+                      <b className="text-white">{formatIDR(bs.net)}</b>
+                    </>
+                  ) : null}
                 </span>
               </li>
             );
           })}
           <li className="flex flex-wrap justify-between gap-2 border-t border-white/10 pt-2 text-xs">
-            <span className="text-slate-300">Total Laba Bersih Brand yang Ditampilkan</span>
+            <span className="text-slate-300">Total Laba Bersih (NP) Brand yang Ditampilkan</span>
             <b className="text-white">{formatIDR(totalNet)}</b>
           </li>
         </ul>
@@ -578,7 +690,7 @@ export default function FeeSplitPage() {
               return (
                 <div key={b.id} className="flex flex-wrap items-center justify-between gap-2">
                   <span>
-                    <b className="text-white">{b.name}</b> — Laba Bersih: {formatIDR(bs.net)}
+                    <b className="text-white">{b.name}</b> — Laba Bersih: {formatIDR(bs.operatingProfit)}
                   </span>
                   {canEditFeeSplit(role) && (
                     <button
@@ -608,8 +720,9 @@ export default function FeeSplitPage() {
             <div>
               <h3 className="text-sm font-bold text-white sm:text-base">Total Diterima Per Orang</h3>
               <p className="text-[11px] text-blue-200/75">
-                Akumulasi otomatis untuk profil yang memegang beberapa peran Management Fee maupun Dividen
-                {brandId === "all" ? " (lintas semua brand aktif)" : ""}.
+                Akumulasi otomatis per profil untuk multi-peran Management Fee maupun Dividen
+                {brandId === "all" ? " (lintas semua brand aktif)" : ""}. Klik <b>Paid</b> untuk mencatat pembayaran &amp;
+                mengurangi saldo kas otomatis.
               </p>
             </div>
             <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-emerald-500/20 px-3 py-1 text-[10px] font-semibold leading-none text-emerald-200 ring-1 ring-emerald-400/30">
@@ -620,6 +733,8 @@ export default function FeeSplitPage() {
             {perPersonTotals.map((p) => {
               const feeRoles = p.roles.filter((r) => r.kind === "management_fee");
               const divRoles = p.roles.filter((r) => r.kind === "dividend");
+              const feeStatus = getPersonFeeStatus(p);
+              const isFeeFullyPaid = feeRoles.length > 0 && p.managementFeeTotal > 0 && feeStatus.remaining <= 0;
               return (
                 <li
                   key={p.key}
@@ -634,6 +749,11 @@ export default function FeeSplitPage() {
                             {p.roles.length} peran
                           </span>
                         )}
+                        {isFeeFullyPaid && (
+                          <span className="ml-2 inline-flex items-center rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 ring-1 ring-emerald-400/30">
+                            ✓ Fee Paid
+                          </span>
+                        )}
                       </p>
                       <p className="mt-0.5 text-[11px] text-slate-400">
                         {p.roles
@@ -643,8 +763,14 @@ export default function FeeSplitPage() {
                           )
                           .join(" · ")}
                       </p>
+                      {feeStatus.alreadyPaid > 0 && (
+                        <p className="mt-0.5 text-[11px] text-emerald-300/90">
+                          Fee sudah dibayar: <b>{formatIDR(feeStatus.alreadyPaid)}</b>
+                          {feeStatus.remaining > 0 ? ` · Sisa belum dibayar: ${formatIDR(feeStatus.remaining)}` : ""}
+                        </p>
+                      )}
                     </div>
-                    <div className="flex shrink-0 items-center gap-3">
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
                       <div className="text-right">
                         <p className="text-sm font-black text-emerald-300">{formatIDR(p.totalAmount)}</p>
                         <p className="text-[10px] text-slate-400">
@@ -653,6 +779,21 @@ export default function FeeSplitPage() {
                           {divRoles.length > 0 && `Dividen ${formatIDR(p.dividendTotal)}`}
                         </p>
                       </div>
+                      {editable && feeRoles.length > 0 && feeStatus.remaining > 0 && (
+                        <button
+                          type="button"
+                          disabled={payingKey === p.key}
+                          onClick={() => payPersonFee(p)}
+                          title="Catat pembayaran Management Fee & kurangi saldo kas otomatis"
+                          className="rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white shadow shadow-emerald-600/30 transition hover:bg-emerald-500 disabled:opacity-50"
+                        >
+                          {payingKey === p.key
+                            ? "Memproses…"
+                            : feeStatus.alreadyPaid > 0
+                            ? `✓ Paid (${formatIDR(feeStatus.remaining)})`
+                            : "✓ Paid"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -679,7 +820,7 @@ export default function FeeSplitPage() {
       {/* Kartu Konfigurasi & Rincian per Brand */}
       {visibleSplits.map((s) => {
         const bs = brandSum(s.brand_id);
-        const fee = computeFeeSplit(bs.net, s);
+        const fee = computeFeeSplit(bs.operatingProfit, s);
         const pd = pctDrafts[s.id] ?? {
           dividend_pct: s.dividend_pct,
           management_fee_pct: s.management_fee_pct,
@@ -698,7 +839,8 @@ export default function FeeSplitPage() {
                   {s.brands?.name} — Rasio {s.dividend_pct}% / {s.management_fee_pct}% / {s.retained_pct}%
                 </h3>
                 <p className="text-xs text-blue-200/80">
-                  Laba Bersih {s.brands?.name}: <b className="text-white">{formatIDR(bs.net)}</b>
+                  Laba Bersih (NP) {s.brands?.name}: <b className="text-white">{formatIDR(bs.operatingProfit)}</b>
+                  {bs.feePaid > 0 ? ` · Fee Dibayar: ${formatIDR(bs.feePaid)} · Saldo Kas: ${formatIDR(bs.net)}` : ""}
                 </p>
               </div>
               <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-blue-500/20 px-3 py-1 text-[11px] font-semibold leading-none text-blue-200 ring-1 ring-blue-400/30">
@@ -706,7 +848,7 @@ export default function FeeSplitPage() {
               </span>
             </div>
 
-            {bs.net <= 0 && (
+            {bs.operatingProfit <= 0 && (
               <p className="mt-3 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
                 Belum ada transaksi / laba bersih masih ≤ Rp0 — seluruh pembagian untuk brand ini Rp0.
               </p>

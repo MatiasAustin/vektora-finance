@@ -566,7 +566,14 @@ function TransactionsContent() {
         <StatCard
           label="Pengeluaran OPEX"
           value={formatIDR(sum.expense)}
-          sub={sum.debtPaid > 0 ? `+ Bayar hutang ${formatIDR(sum.debtPaid)}` : undefined}
+          sub={
+            [
+              sum.debtPaid > 0 ? `+ Hutang ${formatIDR(sum.debtPaid)}` : "",
+              sum.feePaid > 0 ? `+ Fee ${formatIDR(sum.feePaid)}` : "",
+            ]
+              .filter(Boolean)
+              .join(" · ") || undefined
+          }
           tone="negative"
         />
         <StatCard label="Belum Reimburse" value={formatIDR(sum.belumReimburse)} tone="warning" />

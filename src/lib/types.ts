@@ -117,32 +117,43 @@ export function countedAmount(t: { kind: TransactionKind; amount: number; paymen
   return t.amount;
 }
 
+export function isProfitDistribution(t: { kind: TransactionKind; category?: string | null }): boolean {
+  if (t.kind !== "expense") return false;
+  const cat = (t.category ?? "").trim().toLowerCase();
+  return cat === "management fee" || cat === "dividen";
+}
+
 /**
  * Aturan ringkasan kas & laba (NP):
  * - `expense` hanya menghitung pengeluaran operasional (OPEX) yang sudah dibayar
- *   (`!t.liability_id`) agar pembayaran hutang tidak masuk kategori OPEX.
- * - `debtPaid` menghitung pembayaran/cicilan hutang yang sudah dibayar
- *   (`Boolean(t.liability_id)`).
- * - `net` (Saldo / Net Profit) = `income - expense - debtPaid`, sehingga
- *   bayar hutang tetap mengurangi saldo & NP meski bukan OPEX.
+ *   (`!t.liability_id && !isProfitDistribution(t)`).
+ * - `debtPaid` menghitung pembayaran/cicilan hutang yang sudah dibayar.
+ * - `feePaid` menghitung pembayaran distribusi laba (Management Fee / Dividen).
+ * - `operatingProfit` (NP dasar pembagian fee) = `income - expense - debtPaid`,
+ *   agar membayar fee satu penerima tidak mengecilkan porsi penerima lainnya.
+ * - `net` (Saldo Kas Bersih) = `income - expense - debtPaid - feePaid`,
+ *   sehingga bayar hutang maupun bayar fee langsung mengurangi saldo kas.
  * - `belumReimburse` dicatat tapi tidak mengurangi saldo sampai direimburse.
- * View SQL v_brand_monthly_summary mengikuti aturan yang sama.
  */
 export function summarize(transactions: TransactionRow[]) {
   const income = transactions
     .filter((t) => t.kind === "income")
     .reduce((s, t) => s + t.amount, 0);
   const expenseCounted = transactions
-    .filter((t) => t.kind === "expense" && !t.liability_id)
+    .filter((t) => t.kind === "expense" && !t.liability_id && !isProfitDistribution(t))
     .reduce((s, t) => s + countedAmount(t), 0);
   const debtPaid = transactions
     .filter((t) => t.kind === "expense" && Boolean(t.liability_id))
     .reduce((s, t) => s + countedAmount(t), 0);
+  const feePaid = transactions
+    .filter((t) => t.kind === "expense" && !t.liability_id && isProfitDistribution(t))
+    .reduce((s, t) => s + countedAmount(t), 0);
   const belumReimburse = transactions
     .filter((t) => t.kind === "expense" && t.payment_status === "belum_reimburse")
     .reduce((s, t) => s + t.amount, 0);
-  const net = income - expenseCounted - debtPaid;
-  return { income, expense: expenseCounted, debtPaid, belumReimburse, net };
+  const operatingProfit = income - expenseCounted - debtPaid;
+  const net = operatingProfit - feePaid;
+  return { income, expense: expenseCounted, debtPaid, feePaid, belumReimburse, operatingProfit, net };
 }
 
 /**
@@ -214,6 +225,7 @@ export function latestFeeSplitsByBrand(splits: FeeSplitRow[]): FeeSplitRow[] {
 }
 
 export interface PersonPayoutRole {
+  brandId: string;
   brandName: string;
   kind: "management_fee" | "dividend";
   roleName: string;
@@ -246,6 +258,7 @@ export function aggregateFeeSplitByPerson(
   function upsert(
     profileId: string | null | undefined,
     roleName: string,
+    brandId: string,
     brandName: string,
     kind: "management_fee" | "dividend",
     pct: number,
@@ -273,16 +286,16 @@ export function aggregateFeeSplitByPerson(
     if (kind === "management_fee") entry.managementFeeTotal += amount;
     else entry.dividendTotal += amount;
     entry.totalAmount += amount;
-    entry.roles.push({ brandName, kind, roleName: cleanName, pct, amount });
+    entry.roles.push({ brandId, brandName, kind, roleName: cleanName, pct, amount });
   }
 
   for (const { brandName, netProfit, split } of items) {
     const fee = computeFeeSplit(netProfit, split);
     for (const r of fee.feeBreakdown) {
-      upsert(r.profile_id, r.name, brandName, "management_fee", r.pct, r.amount);
+      upsert(r.profile_id, r.name, split.brand_id, brandName, "management_fee", r.pct, r.amount);
     }
     for (const r of fee.dividendBreakdown) {
-      upsert(r.profile_id, r.name, brandName, "dividend", r.pct, r.amount);
+      upsert(r.profile_id, r.name, split.brand_id, brandName, "dividend", r.pct, r.amount);
     }
   }
 

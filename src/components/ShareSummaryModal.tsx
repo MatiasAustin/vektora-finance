@@ -120,7 +120,13 @@ export function ShareSummaryModal({
       lines.push(`• Bayar Hutang / Cicilan: ${formatIDR(sum.debtPaid)}`);
     }
 
-    lines.push(`• *Saldo Bersih / NP: ${formatIDR(sum.net)}*`);
+    if (sum.feePaid > 0) {
+      lines.push(`• *Laba Bersih (NP): ${formatIDR(sum.operatingProfit)}*`);
+      lines.push(`• Fee / Dividen Dibayar: ${formatIDR(sum.feePaid)}`);
+      lines.push(`• *Sisa Saldo Kas: ${formatIDR(sum.net)}*`);
+    } else {
+      lines.push(`• *Saldo Bersih / NP: ${formatIDR(sum.net)}*`);
+    }
 
     if (sum.belumReimburse > 0) {
       lines.push(
@@ -136,7 +142,8 @@ export function ShareSummaryModal({
         const bSum = summarize(bTxns);
         const parts = [`In ${formatIDR(bSum.income)}`, `OPEX ${formatIDR(bSum.expense)}`];
         if (bSum.debtPaid > 0) parts.push(`Hutang ${formatIDR(bSum.debtPaid)}`);
-        lines.push(`• *${b.name}*: NP *${formatIDR(bSum.net)}* (${parts.join(" · ")})`);
+        if (bSum.feePaid > 0) parts.push(`Fee Dibayar ${formatIDR(bSum.feePaid)}`);
+        lines.push(`• *${b.name}*: Saldo *${formatIDR(bSum.net)}* (${parts.join(" · ")})`);
       }
     }
 
@@ -166,7 +173,7 @@ export function ShareSummaryModal({
         const aggItems: { brandName: string; netProfit: number; split: FeeSplitRow }[] = [];
         for (const sp of targetSplits) {
           const bName = brands.find((b) => b.id === sp.brand_id)?.name ?? sp.brands?.name ?? "Brand";
-          const bNet = summarize(scopedTxns.filter((t) => t.brand_id === sp.brand_id)).net;
+          const bNet = summarize(scopedTxns.filter((t) => t.brand_id === sp.brand_id)).operatingProfit;
           aggItems.push({ brandName: bName, netProfit: bNet, split: sp });
           const fee = computeFeeSplit(bNet, sp);
           if (bNet <= 0) {

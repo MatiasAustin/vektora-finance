@@ -41,7 +41,12 @@ export default function FeeSplitPage() {
   const [divMsg, setDivMsg] = useState("");
   const [selectedPayout, setSelectedPayout] = useState<DividendPayout | null>(null);
   const [sendVia, setSendVia] = useState<"whatsapp" | "email" | "langsung">("whatsapp");
-  const [feeSlip, setFeeSlip] = useState<{ kind: "fee" | "dividend"; splitId: string; name: string } | null>(null);
+  const [personSlip, setPersonSlip] = useState<{
+    personKey: string;
+    scopeBrandId: string;
+    includeDividend: boolean;
+  } | null>(null);
+  const [slipPeriodMode, setSlipPeriodMode] = useState<"all" | "month">("all");
   const [feeSlipMonth, setFeeSlipMonth] = useState(new Date().toISOString().slice(0, 7));
   const [monthTxns, setMonthTxns] = useState<TransactionRow[]>([]);
 
@@ -296,56 +301,107 @@ export default function FeeSplitPage() {
   }
 
   useEffect(() => {
-    if (!feeSlip) {
+    if (!personSlip || slipPeriodMode !== "month") {
       setMonthTxns([]);
       return;
     }
-    const split = splits.find((s) => s.id === feeSlip.splitId);
-    if (!split) return;
     let cancelled = false;
     setMonthTxns([]);
     const sb = getSupabase();
     if (!sb) return;
     const [y, m] = feeSlipMonth.split("-").map(Number);
     const lastDay = new Date(y, m, 0).getDate();
-    sb.from("transactions")
+    let q = sb
+      .from("transactions")
       .select("*")
-      .eq("brand_id", split.brand_id)
       .gte("txn_date", `${feeSlipMonth}-01`)
       .lte("txn_date", `${feeSlipMonth}-${String(lastDay).padStart(2, "0")}`)
-      .limit(5000)
-      .then(({ data }) => {
-        if (!cancelled && data) setMonthTxns(data as TransactionRow[]);
-      });
+      .limit(5000);
+    if (personSlip.scopeBrandId !== "all") {
+      q = q.eq("brand_id", personSlip.scopeBrandId);
+    }
+    q.then(({ data }) => {
+      if (!cancelled && data) setMonthTxns(data as TransactionRow[]);
+    });
     return () => {
       cancelled = true;
     };
-  }, [feeSlip, feeSlipMonth, splits]);
+  }, [personSlip, slipPeriodMode, feeSlipMonth]);
 
-  const feeSlipData = useMemo(() => {
-    if (!feeSlip) return null;
-    const split = splits.find((s) => s.id === feeSlip.splitId);
-    if (!split) return null;
-    const net = summarize(monthTxns.filter((t) => t.brand_id === split.brand_id)).net;
-    const fee = computeFeeSplit(net, split);
-    const row =
-      feeSlip.kind === "fee"
-        ? fee.feeBreakdown.find((r) => r.name === feeSlip.name)
-        : fee.dividendBreakdown.find((r) => r.name === feeSlip.name);
-    if (!row) return null;
-    return { split, net, fee, row, label: recipientLabel(row.name, row.profile_id) };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [feeSlip, splits, monthTxns, profileById]);
+  const personSlipData = useMemo(() => {
+    if (!personSlip) return null;
+    const targetSplits =
+      personSlip.scopeBrandId === "all"
+        ? visibleSplits
+        : visibleSplits.filter((s) => s.brand_id === personSlip.scopeBrandId);
+    const sourceTxns = slipPeriodMode === "all" ? txns : monthTxns;
+    const items = targetSplits.map((sp) => ({
+      brandName: brands.find((b) => b.id === sp.brand_id)?.name ?? sp.brands?.name ?? "Brand",
+      netProfit: summarize(sourceTxns.filter((t) => t.brand_id === sp.brand_id)).net,
+      split: sp,
+    }));
+    const person = aggregateFeeSplitByPerson(items, profiles).find(
+      (p) => p.key === personSlip.personKey
+    );
+    if (!person) return null;
+    const feeRoles = person.roles.filter((r) => r.kind === "management_fee");
+    const divRoles = person.roles.filter((r) => r.kind === "dividend");
+    const shownFeeRoles = feeRoles;
+    const shownDivRoles = personSlip.includeDividend ? divRoles : [];
+    const totalAmount =
+      shownFeeRoles.reduce((s, r) => s + r.amount, 0) +
+      shownDivRoles.reduce((s, r) => s + r.amount, 0);
+    const scopeBrand =
+      personSlip.scopeBrandId === "all"
+        ? null
+        : brands.find((b) => b.id === personSlip.scopeBrandId) ?? null;
+    return {
+      person,
+      feeRoles: shownFeeRoles,
+      divRoles: shownDivRoles,
+      hasDividendRoles: divRoles.length > 0,
+      hasFeeRoles: feeRoles.length > 0,
+      totalAmount,
+      scopeBrand,
+      periodLabel: slipPeriodMode === "all" ? "Kumulatif (Semua Data)" : `Bulan ${feeSlipMonth}`,
+    };
+  }, [personSlip, slipPeriodMode, feeSlipMonth, visibleSplits, txns, monthTxns, brands, profiles]);
 
-  function waLinkFee(): string {
-    if (!feeSlip || !feeSlipData) return "";
-    const { split, row, label } = feeSlipData;
-    const text = `Slip ${label} — PT Vektora Teknologi Nusantara\n${label} · ${
-      split.brands?.name ?? ""
-    }\nPeriode: ${feeSlipMonth}\nBagian ${
-      feeSlip.kind === "fee" ? "Management Fee" : "dividen"
-    }: ${row.pct}% = ${formatIDR(row.amount)}`;
-    return `https://wa.me/?text=${encodeURIComponent(text)}`;
+  function waLinkPersonSlip(): string {
+    if (!personSlipData) return "";
+    const { person, feeRoles, divRoles, totalAmount, scopeBrand, periodLabel } = personSlipData;
+    const title =
+      feeRoles.length > 0 && divRoles.length > 0
+        ? "SLIP MANAGEMENT FEE & DIVIDEN"
+        : divRoles.length > 0
+        ? "SLIP DIVIDEN"
+        : "SLIP MANAGEMENT FEE";
+    const lines: string[] = [
+      `*${title} — PT VEKTORA*`,
+      `Penerima: *${person.displayName}*`,
+      `Brand: ${scopeBrand ? scopeBrand.name : "Semua Brand"}`,
+      `Periode: ${periodLabel}`,
+      "",
+    ];
+    if (feeRoles.length > 0) {
+      lines.push("*Rincian Management Fee:*");
+      for (const r of feeRoles) {
+        lines.push(
+          `• ${r.roleName}${!scopeBrand ? ` (${r.brandName})` : ""} — ${r.pct}% pool: ${formatIDR(r.amount)}`
+        );
+      }
+    }
+    if (divRoles.length > 0) {
+      if (feeRoles.length > 0) lines.push("");
+      lines.push("*Rincian Dividen:*");
+      for (const r of divRoles) {
+        lines.push(
+          `• ${r.roleName}${!scopeBrand ? ` (${r.brandName})` : ""} — ${r.pct}%: ${formatIDR(r.amount)}`
+        );
+      }
+    }
+    lines.push("", `*Total Diterima: ${formatIDR(totalAmount)}*`);
+    return `https://wa.me/?text=${encodeURIComponent(lines.join("\n"))}`;
   }
 
   async function savePct(e: React.FormEvent, split: FeeSplitRow) {
@@ -588,13 +644,29 @@ export default function FeeSplitPage() {
                           .join(" · ")}
                       </p>
                     </div>
-                    <div className="shrink-0 text-right">
-                      <p className="text-sm font-black text-emerald-300">{formatIDR(p.totalAmount)}</p>
-                      <p className="text-[10px] text-slate-400">
-                        {feeRoles.length > 0 && `Mgmt Fee ${formatIDR(p.managementFeeTotal)}`}
-                        {feeRoles.length > 0 && divRoles.length > 0 && " + "}
-                        {divRoles.length > 0 && `Dividen ${formatIDR(p.dividendTotal)}`}
-                      </p>
+                    <div className="flex shrink-0 items-center gap-3">
+                      <div className="text-right">
+                        <p className="text-sm font-black text-emerald-300">{formatIDR(p.totalAmount)}</p>
+                        <p className="text-[10px] text-slate-400">
+                          {feeRoles.length > 0 && `Mgmt Fee ${formatIDR(p.managementFeeTotal)}`}
+                          {feeRoles.length > 0 && divRoles.length > 0 && " + "}
+                          {divRoles.length > 0 && `Dividen ${formatIDR(p.dividendTotal)}`}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSlipPeriodMode("all");
+                          setPersonSlip({
+                            personKey: p.key,
+                            scopeBrandId: brandId,
+                            includeDividend: feeRoles.length === 0 && divRoles.length > 0,
+                          });
+                        }}
+                        className="rounded-xl border border-blue-400/35 bg-blue-500/20 px-3 py-1.5 text-[11px] font-bold text-blue-100 transition hover:bg-blue-500/35 hover:text-white"
+                      >
+                        Cetak Slip
+                      </button>
                     </div>
                   </div>
                 </li>
@@ -736,13 +808,6 @@ export default function FeeSplitPage() {
                           {r.pct}% · <b className="text-emerald-300">{formatIDR(r.amount)}</b>
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setFeeSlip({ kind: "dividend", splitId: s.id, name: r.name })}
-                        className="rounded-lg border border-blue-400/30 bg-blue-500/20 px-2.5 py-1 text-[11px] font-semibold text-blue-200 hover:bg-blue-500/30"
-                      >
-                        Cetak Slip Dividen
-                      </button>
                     </li>
                   ))}
                   {fee.dividendBreakdown.length === 0 && (
@@ -769,24 +834,15 @@ export default function FeeSplitPage() {
                           {r.pct}% pool · <b className="text-blue-300">{formatIDR(r.amount)}</b>
                         </p>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setFeeSlip({ kind: "fee", splitId: s.id, name: r.name })}
-                          className="rounded-lg border border-blue-400/30 bg-blue-500/20 px-2.5 py-1 text-[11px] font-semibold text-blue-200 hover:bg-blue-500/30"
+                      {r.employee_id && (
+                        <Link
+                          href="/payslips"
+                          title="Buka halaman Slip Gaji OPEX"
+                          className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[11px] text-slate-300 hover:bg-white/10"
                         >
-                          Cetak Slip Fee
-                        </button>
-                        {r.employee_id && (
-                          <Link
-                            href="/payslips"
-                            title="Buka halaman Slip Gaji OPEX"
-                            className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[11px] text-slate-300 hover:bg-white/10"
-                          >
-                            Gaji OPEX ↗
-                          </Link>
-                        )}
-                      </div>
+                          Gaji OPEX ↗
+                        </Link>
+                      )}
                     </li>
                   ))}
                   {fee.feeBreakdown.length === 0 && (
@@ -1132,44 +1188,53 @@ export default function FeeSplitPage() {
         </div>
       )}
 
-      {/* MODAL SLIP MANAGEMENT FEE / DIVIDEN BULANAN */}
-      {feeSlip && feeSlipData && (
+      {/* MODAL SLIP MANAGEMENT FEE / DIVIDEN PER ORANG */}
+      {personSlip && personSlipData && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-          onClick={() => setFeeSlip(null)}
+          onClick={() => setPersonSlip(null)}
         >
-          <div className="max-w-xl flex-1" onClick={(e) => e.stopPropagation()}>
+          <div className="max-h-[90vh] max-w-xl flex-1 overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <Card className="payslip-print">
               {(() => {
-                const feeBrand = brands.find((b) => b.id === feeSlipData.split.brand_id) ?? null;
-                const logoSrc = getBrandLogo(feeBrand);
+                const logoSrc = getBrandLogo(personSlipData.scopeBrand);
+                const slipTitle =
+                  personSlipData.feeRoles.length > 0 && personSlipData.divRoles.length > 0
+                    ? "SLIP MANAGEMENT FEE & DIVIDEN"
+                    : personSlipData.divRoles.length > 0
+                    ? "SLIP DIVIDEN"
+                    : "SLIP MANAGEMENT FEE";
                 return (
                   <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-3">
                     <div className="flex items-center gap-3">
                       {logoSrc ? (
                         <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-white/20 bg-white p-1.5 shadow-sm">
                           {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={logoSrc} alt={feeBrand?.name ?? "Logo Brand"} className="max-h-full max-w-full object-contain" />
+                          <img
+                            src={logoSrc}
+                            alt={personSlipData.scopeBrand?.name ?? "Logo Brand"}
+                            className="max-h-full max-w-full object-contain"
+                          />
                         </div>
                       ) : (
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-blue-400/30 bg-blue-500/20 text-xs font-black text-white">
-                          {(feeBrand?.name ?? "VF").slice(0, 2).toUpperCase()}
+                          {(personSlipData.scopeBrand?.name ?? "VF").slice(0, 2).toUpperCase()}
                         </div>
                       )}
                       <div>
                         <p className="text-[10px] font-semibold uppercase tracking-widest text-blue-300">
-                          {feeBrand?.name ? `${feeBrand.name} · ` : ""}PT Vektora Teknologi Nusantara
+                          {personSlipData.scopeBrand ? `${personSlipData.scopeBrand.name} · ` : ""}PT Vektora Teknologi
+                          Nusantara
                         </p>
-                        <h3 className="text-base font-black text-white sm:text-lg">
-                          SLIP {feeSlip.kind === "fee" ? "MANAGEMENT FEE" : "DIVIDEN"}
-                        </h3>
+                        <h3 className="text-base font-black text-white sm:text-lg">{slipTitle}</h3>
                         <p className="text-[11px] text-slate-300">
-                          {feeSlipData.label} · Brand {feeSlipData.split.brands?.name ?? ""}
+                          {personSlipData.person.displayName} ·{" "}
+                          {personSlipData.scopeBrand ? personSlipData.scopeBrand.name : "Semua Brand"}
                         </p>
                       </div>
                     </div>
                     <button
-                      onClick={() => setFeeSlip(null)}
+                      onClick={() => setPersonSlip(null)}
                       className="rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-white print:hidden"
                     >
                       ✕ Tutup
@@ -1177,45 +1242,116 @@ export default function FeeSplitPage() {
                   </div>
                 );
               })()}
-              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs print:hidden">
-                <label className="text-blue-200">
-                  Pilih Periode Bulan:
+
+              {/* Kontrol Periode & Opsi Dividen (tidak ikut tercetak) */}
+              <div className="mt-3 flex flex-wrap items-center gap-2.5 text-xs print:hidden">
+                <div className="inline-flex rounded-xl border border-white/10 bg-black/30 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSlipPeriodMode("all")}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                      slipPeriodMode === "all" ? "bg-blue-600 text-white" : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    Kumulatif
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSlipPeriodMode("month")}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                      slipPeriodMode === "month" ? "bg-blue-600 text-white" : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    Per Bulan
+                  </button>
+                </div>
+                {slipPeriodMode === "month" && (
                   <input
                     type="month"
                     value={feeSlipMonth}
                     onChange={(e) => setFeeSlipMonth(e.target.value)}
-                    className="ml-2 rounded-xl border px-2.5 py-1 text-xs font-bold text-white"
+                    className="rounded-xl border px-2.5 py-1 text-xs font-bold text-white"
                   />
-                </label>
+                )}
+                {personSlipData.hasFeeRoles && personSlipData.hasDividendRoles && (
+                  <label className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-blue-200">
+                    <input
+                      type="checkbox"
+                      checked={personSlip.includeDividend}
+                      onChange={(e) =>
+                        setPersonSlip((cur) =>
+                          cur ? { ...cur, includeDividend: e.target.checked } : cur
+                        )
+                      }
+                      className="h-3.5 w-3.5 rounded accent-emerald-500"
+                    />
+                    Sertakan Dividen
+                  </label>
+                )}
               </div>
-              <div className="mt-4 space-y-2 text-sm">
+
+              <div className="mt-4 space-y-2.5 text-xs sm:text-sm">
                 <p className="flex justify-between">
                   <span className="text-slate-300">Penerima</span>
-                  <b className="text-white">{feeSlipData.label}</b>
+                  <b className="text-white">{personSlipData.person.displayName}</b>
                 </p>
                 <p className="flex justify-between">
                   <span className="text-slate-300">Brand</span>
-                  <b className="text-white">{feeSlipData.split.brands?.name ?? "—"}</b>
+                  <b className="text-white">
+                    {personSlipData.scopeBrand ? personSlipData.scopeBrand.name : "Semua Brand"}
+                  </b>
                 </p>
                 <p className="flex justify-between">
                   <span className="text-slate-300">Periode</span>
-                  <b className="text-white">{feeSlipMonth}</b>
+                  <b className="text-white">{personSlipData.periodLabel}</b>
                 </p>
-                <p className="flex justify-between">
-                  <span className="text-slate-300">Laba Bersih Brand Bulan Itu</span>
-                  <b className="text-white">{formatIDR(feeSlipData.net)}</b>
-                </p>
-                <p className="flex justify-between">
-                  <span className="text-slate-300">
-                    Porsi {feeSlip.kind === "fee" ? "Management Fee" : "Dividen"}
-                  </span>
-                  <b className="text-white">{feeSlipData.row.pct}%</b>
-                </p>
-                <p className="flex justify-between rounded-xl border border-blue-400/30 bg-blue-500/15 p-3 text-base">
-                  <span className="font-bold text-blue-100">Nominal Diterima</span>
-                  <b className="text-white">{formatIDR(feeSlipData.row.amount)}</b>
+
+                {personSlipData.feeRoles.length > 0 && (
+                  <div className="rounded-xl border border-white/10 bg-black/25 p-3">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-blue-200">
+                      Rincian Management Fee ({personSlipData.feeRoles.length} peran)
+                    </p>
+                    <ul className="mt-2 space-y-1.5 text-xs">
+                      {personSlipData.feeRoles.map((r, idx) => (
+                        <li key={`slip-fee-${idx}-${r.roleName}`} className="flex items-center justify-between gap-2">
+                          <span className="text-slate-200">
+                            {r.roleName}
+                            {!personSlipData.scopeBrand ? ` (${r.brandName})` : ""}{" "}
+                            <span className="text-slate-400">· {r.pct}% pool</span>
+                          </span>
+                          <b className="shrink-0 text-white">{formatIDR(r.amount)}</b>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {personSlipData.divRoles.length > 0 && (
+                  <div className="rounded-xl border border-white/10 bg-black/25 p-3">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-200">
+                      Rincian Dividen ({personSlipData.divRoles.length} bagian)
+                    </p>
+                    <ul className="mt-2 space-y-1.5 text-xs">
+                      {personSlipData.divRoles.map((r, idx) => (
+                        <li key={`slip-div-${idx}-${r.roleName}`} className="flex items-center justify-between gap-2">
+                          <span className="text-slate-200">
+                            {r.roleName}
+                            {!personSlipData.scopeBrand ? ` (${r.brandName})` : ""}{" "}
+                            <span className="text-slate-400">· {r.pct}%</span>
+                          </span>
+                          <b className="shrink-0 text-white">{formatIDR(r.amount)}</b>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <p className="flex items-center justify-between rounded-xl border border-blue-400/30 bg-blue-500/15 p-3 text-sm sm:text-base">
+                  <span className="font-bold text-blue-100">Total Diterima</span>
+                  <b className="font-black text-white">{formatIDR(personSlipData.totalAmount)}</b>
                 </p>
               </div>
+
               <div className="mt-6 flex justify-between text-xs text-slate-400">
                 <span>
                   Disetujui,
@@ -1231,7 +1367,7 @@ export default function FeeSplitPage() {
                   <br />
                   <br />
                   _________________<br />
-                  {feeSlipData.label}
+                  {personSlipData.person.displayName}
                 </span>
               </div>
               <div className="mt-5 flex flex-wrap gap-2 border-t border-white/10 pt-3 print:hidden">
@@ -1242,7 +1378,7 @@ export default function FeeSplitPage() {
                   🖨 Cetak Slip
                 </button>
                 <a
-                  href={waLinkFee()}
+                  href={waLinkPersonSlip()}
                   target="_blank"
                   rel="noreferrer"
                   className="rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white"
@@ -1250,7 +1386,7 @@ export default function FeeSplitPage() {
                   Kirim WhatsApp ↗
                 </a>
                 <button
-                  onClick={() => navigator.clipboard?.writeText(waLinkFee())}
+                  onClick={() => navigator.clipboard?.writeText(waLinkPersonSlip())}
                   className="rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-white"
                 >
                   Salin Tautan WA

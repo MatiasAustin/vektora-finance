@@ -34,6 +34,9 @@ export default function FeeSplitPage() {
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState("");
   const [payingKey, setPayingKey] = useState<string | null>(null);
+  const [payModalPerson, setPayModalPerson] = useState<PersonPayoutSummary | null>(null);
+  const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [payMethod, setPayMethod] = useState("Transfer");
   const [drafts, setDrafts] = useState<Record<string, { dividend: RecipientDraft[]; fee: RecipientDraft[] }>>({});
   const [pctDrafts, setPctDrafts] = useState<Record<string, SplitPctDraft>>({});
   const [year, setYear] = useState(2026);
@@ -207,33 +210,40 @@ export default function FeeSplitPage() {
     return { alreadyPaid, remaining, brandBreakdown };
   }
 
-  async function payPersonFee(p: PersonPayoutSummary) {
+  function openPayModal(p: PersonPayoutSummary) {
     if (!editable || payingKey) return;
+    const { remaining } = getPersonFeeStatus(p);
+    if (remaining <= 0) return;
+    setPayDate(new Date().toISOString().slice(0, 10));
+    setPayMethod("Transfer");
+    setPayModalPerson(p);
+  }
+
+  async function confirmPayPersonFee() {
+    if (!editable || payingKey || !payModalPerson) return;
+    const p = payModalPerson;
     const { remaining, brandBreakdown } = getPersonFeeStatus(p);
     const toPay = brandBreakdown.filter((b) => b.remaining > 0);
-    if (remaining <= 0 || toPay.length === 0) return;
-
-    const ok = window.confirm(
-      `Tandai PAID Management Fee untuk ${p.displayName} sebesar ${formatIDR(remaining)}?\n\n` +
-        `Transaksi pengeluaran "Management Fee" akan otomatis dicatat sehingga saldo kas langsung berkurang.`
-    );
-    if (!ok) return;
+    if (remaining <= 0 || toPay.length === 0) {
+      setPayModalPerson(null);
+      return;
+    }
 
     const sb = getSupabase();
     if (!sb) return;
     setPayingKey(p.key);
     setMsg("");
 
-    const today = new Date().toISOString().slice(0, 10);
+    const txnDate = payDate || new Date().toISOString().slice(0, 10);
     const rows = toPay.map((b) => ({
       brand_id: b.brandId,
       channel_id: null,
       kind: "expense",
-      txn_date: today,
+      txn_date: txnDate,
       description: `Management Fee: ${p.displayName} (${b.roles.join(", ")})`,
       category: "Management Fee",
       amount: b.remaining,
-      payment_method: "Transfer",
+      payment_method: payMethod || "Transfer",
       ref: `MFEE|${p.key}`,
       notes: "Pembayaran Management Fee dari halaman Pembagian Fee",
       payment_status: "sudah_dibayar",
@@ -247,6 +257,7 @@ export default function FeeSplitPage() {
       setMsg("Gagal mencatat pembayaran fee: " + error.message);
       return;
     }
+    setPayModalPerson(null);
     setMsg(
       `Management Fee untuk ${p.displayName} sebesar ${formatIDR(
         remaining
@@ -783,7 +794,7 @@ export default function FeeSplitPage() {
                         <button
                           type="button"
                           disabled={payingKey === p.key}
-                          onClick={() => payPersonFee(p)}
+                          onClick={() => openPayModal(p)}
                           title="Catat pembayaran Management Fee & kurangi saldo kas otomatis"
                           className="rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white shadow shadow-emerald-600/30 transition hover:bg-emerald-500 disabled:opacity-50"
                         >
@@ -1556,6 +1567,131 @@ export default function FeeSplitPage() {
           </div>
         </div>
       )}
+
+      {/* MODAL KONFIRMASI PAID MANAGEMENT FEE */}
+      {payModalPerson && (() => {
+        const feeStatus = getPersonFeeStatus(payModalPerson);
+        const toPay = feeStatus.brandBreakdown.filter((b) => b.remaining > 0);
+        const isSubmitting = payingKey === payModalPerson.key;
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+            onClick={() => !isSubmitting && setPayModalPerson(null)}
+          >
+            <div
+              className="finora-surface w-full max-w-md overflow-hidden rounded-3xl p-5 text-slate-100 shadow-2xl sm:p-6"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-3.5">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-emerald-400/35 bg-emerald-500/20 text-emerald-300">
+                    <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M20 6 9 17l-5-5" />
+                    </svg>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-semibold uppercase tracking-widest text-emerald-300">
+                      Konfirmasi Pembayaran
+                    </p>
+                    <h3 className="text-base font-bold text-white">Bayar Management Fee</h3>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => setPayModalPerson(null)}
+                  className="rounded-full bg-white/10 px-2.5 py-1 text-xs font-semibold text-slate-200 transition hover:bg-white/20 disabled:opacity-40"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Ringkasan Penerima & Nominal */}
+              <div className="mt-4 rounded-2xl border border-emerald-400/25 bg-emerald-500/10 p-4">
+                <p className="text-[11px] font-medium text-emerald-200/80">Penerima</p>
+                <p className="mt-0.5 text-sm font-bold text-white">{payModalPerson.displayName}</p>
+                <div className="mt-3 flex items-baseline justify-between border-t border-emerald-400/20 pt-3">
+                  <span className="text-xs font-semibold text-emerald-100">Nominal Dibayar</span>
+                  <span className="text-xl font-black tracking-tight text-emerald-300">
+                    {formatIDR(feeStatus.remaining)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Rincian Per Brand & Peran */}
+              <div className="mt-3.5 rounded-2xl border border-white/10 bg-black/25 p-3">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-blue-200/80">
+                  Rincian Pencatatan Transaksi
+                </p>
+                <ul className="mt-2 space-y-1.5 text-xs">
+                  {toPay.map((b) => (
+                    <li key={b.brandId} className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-white">{b.brandName}</p>
+                        <p className="text-[11px] text-slate-400">{b.roles.join(" · ")}</p>
+                      </div>
+                      <b className="shrink-0 text-slate-100">{formatIDR(b.remaining)}</b>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              {/* Tanggal & Metode Pembayaran */}
+              <div className="mt-3.5 grid grid-cols-2 gap-2.5">
+                <label className="block text-[11px] text-blue-200/80">
+                  Tanggal Bayar
+                  <input
+                    type="date"
+                    value={payDate}
+                    onChange={(e) => setPayDate(e.target.value)}
+                    className="mt-1 w-full rounded-xl border px-2.5 py-2 text-xs text-white"
+                  />
+                </label>
+                <label className="block text-[11px] text-blue-200/80">
+                  Metode Pembayaran
+                  <select
+                    value={payMethod}
+                    onChange={(e) => setPayMethod(e.target.value)}
+                    className="mt-1 w-full rounded-xl border px-2.5 py-2 text-xs text-white"
+                  >
+                    <option value="Transfer">Transfer</option>
+                    <option value="BCA VA">BCA VA</option>
+                    <option value="QRIS">QRIS</option>
+                    <option value="Tunai">Tunai</option>
+                    <option value="DANA">DANA</option>
+                    <option value="GoPay / OVO">GoPay / OVO</option>
+                    <option value="ShopeePay">ShopeePay</option>
+                  </select>
+                </label>
+              </div>
+
+              <p className="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px] leading-relaxed text-slate-300">
+                Transaksi pengeluaran kategori <b className="text-white">Management Fee</b> akan otomatis tercatat
+                dan langsung mengurangi <b className="text-white">Saldo Kas</b> (tanpa mengubah porsi penerima lain).
+              </p>
+
+              <div className="mt-4 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => setPayModalPerson(null)}
+                  className="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-slate-200 transition hover:bg-white/15 disabled:opacity-40"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={confirmPayPersonFee}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-lg shadow-emerald-600/30 transition hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  {isSubmitting ? "Menyimpan…" : "✓ Konfirmasi Paid"}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

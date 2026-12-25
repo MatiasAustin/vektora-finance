@@ -176,7 +176,7 @@ export async function POST(request: NextRequest) {
   if (!cfg.enabled) {
     return jsonRpcError(null, -32001, "MCP Server sedang dinonaktifkan oleh Admin.", 403);
   }
-  if (!cfg.apiKey) {
+  if (!cfg.tokens.length) {
     return jsonRpcError(
       null,
       -32001,
@@ -186,7 +186,9 @@ export async function POST(request: NextRequest) {
   }
 
   const presented = extractBearerOrApiKey(request);
-  if (!presented || !constantTimeEqual(presented, cfg.apiKey)) {
+  const authorized =
+    Boolean(presented) && cfg.tokens.some((t) => constantTimeEqual(presented, t.apiKey));
+  if (!authorized) {
     return jsonRpcError(null, -32001, "Unauthorized: Token MCP tidak valid.", 401);
   }
 

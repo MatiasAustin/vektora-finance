@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { isSupabaseConfigured } from "@/lib/supabase";
+import { formatDateID } from "@/lib/format";
 import { AccessDenied, Card, EmptySupabase } from "@/components/ui";
 import { canEdit, useAuth } from "@/lib/auth";
 import { useBrandsChannels } from "@/lib/useData";
@@ -11,9 +12,17 @@ import {
   type SafeWhereIsItConfigClient,
 } from "@/components/WhereIsItConfigModal";
 
+interface SafeMcpTokenClient {
+  id: string;
+  name: string;
+  maskedApiKey: string;
+  createdAt: string;
+}
+
 interface SafeMcpConfigClient {
   configured: boolean;
   enabled: boolean;
+  tokens: SafeMcpTokenClient[];
   maskedApiKey: string | null;
   source: "database" | "env" | "none";
   updatedAt: string | null;
@@ -33,6 +42,7 @@ export default function SettingsPage() {
   const [mcpBusy, setMcpBusy] = useState(false);
   const [mcpMsg, setMcpMsg] = useState("");
   const [newToken, setNewToken] = useState<string | null>(null);
+  const [tokenName, setTokenName] = useState("");
 
   useEffect(() => {
     if (brands.length && !selectedBrandId) {
@@ -80,14 +90,18 @@ export default function SettingsPage() {
     }
   }, [authLoading, role, selectedBrandId, loadExternalStatus, loadMcpStatus]);
 
-  async function generateMcpToken() {
+  async function createMcpToken(e: React.FormEvent) {
+    e.preventDefault();
     setMcpBusy(true);
     setMcpMsg("");
     try {
       const res = await fetch("/api/integrations/mcp", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ regenerate: true, enabled: true }),
+        body: JSON.stringify({
+          action: "create",
+          name: tokenName.trim() || undefined,
+        }),
       });
       const json = await res.json();
       if (!res.ok) {
@@ -95,7 +109,34 @@ export default function SettingsPage() {
       } else {
         setMcpCfg(json as SafeMcpConfigClient);
         setNewToken(json.plainToken || null);
-        setMcpMsg("Token MCP baru berhasil dibuat. Salin token di bawah sebelum meninggalkan halaman.");
+        setTokenName("");
+        setMcpMsg("Token MCP baru ditambahkan ke daftar aktif. Salin token di bawah sekarang.");
+      }
+    } catch {
+      setMcpMsg("Gagal menghubungi server.");
+    } finally {
+      setMcpBusy(false);
+    }
+  }
+
+  async function revokeMcpToken(tok: SafeMcpTokenClient) {
+    if (!confirm(`Cabut token MCP "${tok.name}" (${tok.maskedApiKey})? Client yang memakai token ini tidak akan bisa mengakses MCP lagi.`)) {
+      return;
+    }
+    setMcpBusy(true);
+    setMcpMsg("");
+    try {
+      const res = await fetch("/api/integrations/mcp", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "revoke", tokenId: tok.id }),
+      });
+      const json = await res.json();
+      if (res.ok) {
+        setMcpCfg(json as SafeMcpConfigClient);
+        setMcpMsg(`Token "${tok.name}" berhasil dicabut.`);
+      } else {
+        setMcpMsg(json?.error || "Gagal mencabut token MCP.");
       }
     } catch {
       setMcpMsg("Gagal menghubungi server.");
@@ -112,7 +153,7 @@ export default function SettingsPage() {
       const res = await fetch("/api/integrations/mcp", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: !mcpCfg.enabled }),
+        body: JSON.stringify({ action: "toggle", enabled: !mcpCfg.enabled }),
       });
       const json = await res.json();
       if (res.ok) setMcpCfg(json as SafeMcpConfigClient);
@@ -142,7 +183,7 @@ export default function SettingsPage() {
 
       {/* MCP Server Card (Admin Only) */}
       {role === "admin" && (
-        <Card className="border-blue-400/25 bg-blue-950/30">
+        <Card className="border-blue-400/25 bg-blue-950/30 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -158,52 +199,58 @@ export default function SettingsPage() {
                     {!mcpCfg.configured
                       ? "Belum ada token"
                       : mcpCfg.enabled
-                      ? `Aktif · ${mcpCfg.maskedApiKey}`
+                      ? `Aktif · ${mcpCfg.tokens.length} token`
                       : "Nonaktif"}
                   </span>
                 )}
               </div>
               <p className="text-xs leading-relaxed text-slate-300">
-                Hubungkan Muse atau AI client lain ke Vektora Finance melalui protokol MCP (Streamable HTTP JSON-RPC)
-                untuk cek ringkasan laba, daftar/edit transaksi, hingga tutup buku.
+                Hubungkan Muse atau AI client lain ke Vektora Finance melalui protokol MCP (Streamable HTTP JSON-RPC).
+                Setiap client bisa memakai token masing-masing tanpa menimpa token yang sudah aktif.
               </p>
               <p className="text-[11px] text-slate-400">
                 Endpoint MCP: <code className="text-blue-200">{mcpEndpointUrl}</code>
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {mcpCfg?.configured && (
-                <button
-                  type="button"
-                  onClick={toggleMcpEnabled}
-                  disabled={mcpBusy}
-                  className="rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-50"
-                >
-                  {mcpCfg.enabled ? "Nonaktifkan" : "Aktifkan"}
-                </button>
-              )}
+            {mcpCfg?.configured && (
               <button
                 type="button"
-                onClick={generateMcpToken}
+                onClick={toggleMcpEnabled}
                 disabled={mcpBusy}
-                className="rounded-xl bg-gradient-to-r from-emerald-500 to-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg shadow-emerald-600/25 hover:from-emerald-400 hover:to-emerald-500 disabled:opacity-50"
+                className="rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-50"
               >
-                {mcpBusy ? "Memproses…" : mcpCfg?.configured ? "Regenerate Token MCP" : "Generate Token MCP"}
+                {mcpCfg.enabled ? "Nonaktifkan MCP" : "Aktifkan MCP"}
               </button>
-            </div>
+            )}
           </div>
 
+          <form onSubmit={createMcpToken} className="flex flex-wrap items-center gap-2">
+            <input
+              value={tokenName}
+              onChange={(e) => setTokenName(e.target.value)}
+              placeholder="Nama token (mis. Muse, Antigravity, Cursor)"
+              className="min-w-[220px] flex-1 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs text-white placeholder:text-slate-400"
+            />
+            <button
+              type="submit"
+              disabled={mcpBusy}
+              className="rounded-xl bg-gradient-to-r from-emerald-500 to-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg shadow-emerald-600/25 hover:from-emerald-400 hover:to-emerald-500 disabled:opacity-50"
+            >
+              {mcpBusy ? "Memproses…" : "+ Buat Token Baru"}
+            </button>
+          </form>
+
           {mcpMsg && (
-            <p className="mt-3 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-blue-100">
+            <p className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-blue-100">
               {mcpMsg}
             </p>
           )}
 
           {newToken && (
-            <div className="mt-3 space-y-2 rounded-2xl border border-emerald-400/30 bg-emerald-950/40 p-3 text-xs">
+            <div className="space-y-2 rounded-2xl border border-emerald-400/30 bg-emerald-950/40 p-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-emerald-200">Token MCP Anda (simpan sekarang):</span>
+                <span className="font-semibold text-emerald-200">Token MCP Baru (simpan sekarang):</span>
                 <button
                   type="button"
                   onClick={() => navigator.clipboard?.writeText(newToken)}
@@ -234,6 +281,49 @@ export default function SettingsPage() {
               </pre>
             </div>
           )}
+
+          {/* Daftar Token MCP Aktif */}
+          <div className="space-y-2">
+            <p className="text-xs font-semibold text-blue-200/80">
+              Daftar Token MCP Aktif ({mcpCfg?.tokens?.length ?? 0})
+            </p>
+            {(!mcpCfg || mcpCfg.tokens.length === 0) ? (
+              <p className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5 text-xs text-slate-400">
+                Belum ada token MCP aktif. Klik &quot;+ Buat Token Baru&quot; di atas.
+              </p>
+            ) : (
+              <ul className="space-y-1.5">
+                {mcpCfg.tokens.map((tok) => (
+                  <li
+                    key={tok.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-white">{tok.name}</span>
+                        <code className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-emerald-200">
+                          {tok.maskedApiKey}
+                        </code>
+                      </div>
+                      <p className="mt-0.5 text-[10px] text-slate-400">
+                        Dibuat: {formatDateID(tok.createdAt)}
+                      </p>
+                    </div>
+                    {tok.id !== "env_var" && (
+                      <button
+                        type="button"
+                        onClick={() => revokeMcpToken(tok)}
+                        disabled={mcpBusy}
+                        className="rounded-xl border border-rose-400/25 bg-rose-500/15 px-3 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/30 disabled:opacity-50"
+                      >
+                        Cabut
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </Card>
       )}
 

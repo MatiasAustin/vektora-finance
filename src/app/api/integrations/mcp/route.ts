@@ -1,8 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createRouteHandlerSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import {
+  createMcpTokenEntry,
   getMcpServerConfig,
-  saveMcpServerConfig,
+  revokeMcpTokenEntry,
+  toggleMcpEnabledSetting,
   toSafeMcpConfig,
 } from "@/lib/mcp-server";
 
@@ -59,17 +61,54 @@ export async function PUT(request: NextRequest) {
   const auth = await authorizeAdmin(request);
   if (!auth.ok) return auth.response;
 
-  let body: { enabled?: unknown; apiKey?: unknown; regenerate?: unknown } = {};
+  let body: {
+    action?: unknown;
+    name?: unknown;
+    tokenId?: unknown;
+    enabled?: unknown;
+    regenerate?: unknown;
+  } = {};
   try {
     body = await request.json();
   } catch {
     body = {};
   }
 
-  const result = await saveMcpServerConfig({
-    enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
-    apiKey: typeof body.apiKey === "string" ? body.apiKey : undefined,
-    regenerate: body.regenerate === true,
+  const action = typeof body.action === "string" ? body.action : "";
+
+  if (action === "revoke" && typeof body.tokenId === "string") {
+    const result = await revokeMcpTokenEntry({
+      tokenId: body.tokenId,
+      userId: auth.userId,
+      supabaseFallback: auth.supabase,
+    });
+    if (!result.ok) {
+      return NextResponse.json({ error: result.error }, { status: result.status });
+    }
+    return NextResponse.json(result.config, {
+      status: 200,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+
+  if (action === "toggle" && typeof body.enabled === "boolean") {
+    const result = await toggleMcpEnabledSetting({
+      enabled: body.enabled,
+      userId: auth.userId,
+      supabaseFallback: auth.supabase,
+    });
+    if (!result.ok) {
+      return NextResponse.json({ error: result.error }, { status: result.status });
+    }
+    return NextResponse.json(result.config, {
+      status: 200,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+
+  // Default / action === "create" / regenerate: buat token baru tanpa menghapus token lama
+  const result = await createMcpTokenEntry({
+    name: typeof body.name === "string" ? body.name : undefined,
     userId: auth.userId,
     supabaseFallback: auth.supabase,
   });
@@ -82,6 +121,7 @@ export async function PUT(request: NextRequest) {
     {
       ...result.config,
       plainToken: result.plainToken,
+      createdTokenId: result.createdTokenId,
     },
     { status: 200, headers: { "Cache-Control": "no-store" } }
   );

@@ -3,32 +3,53 @@
 import { useEffect, useState } from "react";
 
 export interface SafeWhereIsItConfigClient {
+  brandId?: string;
   configured: boolean;
   apiUrl: string;
   hasApiKey: boolean;
   maskedApiKey: string | null;
   source: "database" | "env" | "none";
   updatedAt: string | null;
+  dbError?: string | null;
 }
 
-const DEFAULT_API_URL = "https://whereisit-coral.vercel.app/api/finance/income";
+const DEFAULT_WHEREISIT_URL = "https://whereisit-coral.vercel.app/api/finance/income";
 
 export function WhereIsItConfigModal({
   open,
   onClose,
   onSaved,
+  brandId,
+  brandName,
 }: {
   open: boolean;
   onClose: () => void;
   onSaved?: (cfg: SafeWhereIsItConfigClient) => void;
+  brandId?: string;
+  brandName?: string;
 }) {
-  const [apiUrl, setApiUrl] = useState(DEFAULT_API_URL);
+  const isWhereIsIt = !brandName || brandName.toLowerCase().includes("whereisit");
+  const defaultPlaceholder = isWhereIsIt
+    ? DEFAULT_WHEREISIT_URL
+    : "https://api-brand-anda.com/api/finance/income";
+
+  const [apiUrl, setApiUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [status, setStatus] = useState<SafeWhereIsItConfigClient | null>(null);
   const [loading, setLoading] = useState(false);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+
+  const getUrl = brandId
+    ? `/api/integrations/external-income?brandId=${encodeURIComponent(brandId)}`
+    : "/api/integrations/whereisit";
+  const putUrl = brandId
+    ? "/api/integrations/external-income"
+    : "/api/integrations/whereisit";
+  const testUrl = brandId
+    ? "/api/integrations/external-income/test"
+    : "/api/integrations/whereisit/test";
 
   useEffect(() => {
     if (!open) return;
@@ -37,14 +58,17 @@ export function WhereIsItConfigModal({
     setFeedback(null);
     setApiKey("");
 
-    fetch("/api/integrations/whereisit", { cache: "no-store" })
+    fetch(getUrl, { cache: "no-store" })
       .then(async (r) => {
         const json = await r.json();
         if (!active) return;
         if (r.ok) {
           const cfg = json as SafeWhereIsItConfigClient;
           setStatus(cfg);
-          setApiUrl(cfg.apiUrl || DEFAULT_API_URL);
+          setApiUrl(cfg.apiUrl || (isWhereIsIt ? DEFAULT_WHEREISIT_URL : ""));
+          if (cfg.dbError) {
+            setFeedback({ tone: "error", text: `DB Error: ${cfg.dbError}` });
+          }
         } else {
           setFeedback({ tone: "error", text: json?.error || "Gagal memuat konfigurasi." });
         }
@@ -59,7 +83,7 @@ export function WhereIsItConfigModal({
     return () => {
       active = false;
     };
-  }, [open]);
+  }, [open, getUrl, isWhereIsIt]);
 
   if (!open) return null;
 
@@ -67,10 +91,11 @@ export function WhereIsItConfigModal({
     setTesting(true);
     setFeedback(null);
     try {
-      const res = await fetch("/api/integrations/whereisit/test", {
+      const res = await fetch(testUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(brandId ? { brandId } : {}),
           apiUrl: apiUrl.trim(),
           ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
         }),
@@ -79,7 +104,7 @@ export function WhereIsItConfigModal({
       if (json.ok) {
         setFeedback({
           tone: "ok",
-          text: json.message || "Tes koneksi ke WhereIsIt berhasil!",
+          text: json.message || "Tes koneksi berhasil!",
         });
       } else {
         setFeedback({
@@ -99,10 +124,11 @@ export function WhereIsItConfigModal({
     setSaving(true);
     setFeedback(null);
     try {
-      const res = await fetch("/api/integrations/whereisit", {
+      const res = await fetch(putUrl, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(brandId ? { brandId } : {}),
           apiUrl: apiUrl.trim(),
           ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
         }),
@@ -115,7 +141,7 @@ export function WhereIsItConfigModal({
         setStatus(cfg);
         setApiUrl(cfg.apiUrl);
         setApiKey("");
-        setFeedback({ tone: "ok", text: "Konfigurasi API WhereIsIt berhasil disimpan." });
+        setFeedback({ tone: "ok", text: "Konfigurasi API berhasil disimpan ke database." });
         onSaved?.(cfg);
       }
     } catch {
@@ -130,9 +156,11 @@ export function WhereIsItConfigModal({
       <div className="w-full max-w-lg rounded-3xl border border-white/15 bg-[#0a1329] p-5 text-white shadow-2xl sm:p-6">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h3 className="text-base font-bold text-white">Konfigurasi API WhereIsIt</h3>
+            <h3 className="text-base font-bold text-white">
+              Konfigurasi API Income Eksternal{brandName ? ` · ${brandName}` : ""}
+            </h3>
             <p className="mt-0.5 text-xs text-blue-200/75">
-              URL dan API Key disimpan di database server. API Key tidak pernah dikirim ke browser.
+              URL dan API Key disimpan per brand di database server. API Key tidak pernah dikirim ke browser.
             </p>
           </div>
           <button
@@ -144,7 +172,6 @@ export function WhereIsItConfigModal({
           </button>
         </div>
 
-        {/* Status Koneksi */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-xs">
           <div className="flex items-center gap-2">
             <span
@@ -174,19 +201,19 @@ export function WhereIsItConfigModal({
 
         <form onSubmit={handleSave} className="mt-4 space-y-3.5">
           <label className="block text-xs text-blue-200/80">
-            WhereIsIt Income API URL
+            Endpoint Income API URL
             <input
               type="url"
               required
               value={apiUrl}
               onChange={(e) => setApiUrl(e.target.value)}
-              placeholder={DEFAULT_API_URL}
+              placeholder={defaultPlaceholder}
               className="mt-1 w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs text-white placeholder:text-slate-500"
             />
           </label>
 
           <label className="block text-xs text-blue-200/80">
-            WhereIsIt Finance API Key
+            Finance API Key (Header X-API-Key)
             <input
               type="password"
               value={apiKey}

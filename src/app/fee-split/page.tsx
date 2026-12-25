@@ -4,9 +4,15 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import { aggregateFeeSplitByPerson, computeFeeSplit, latestFeeSplitsByBrand, summarize } from "@/lib/types";
-import type { Brand, DividendPayout, FeeSplitRow, PersonPayoutSummary, Profile, TransactionRow } from "@/lib/types";
+import type { BookClosingRow, Brand, DividendPayout, FeeSplitRow, PersonPayoutSummary, Profile, TransactionRow } from "@/lib/types";
 import { formatDateID, formatIDR, printWithTitle } from "@/lib/format";
 import { AccessDenied, BrandSelect, Card, EmptySupabase, ReadOnlyNotice } from "@/components/ui";
+import { PeriodFilterBar } from "@/components/PeriodFilterBar";
+import {
+  createDefaultPeriodFilter,
+  filterTransactionsByPeriod,
+  type PeriodFilterState,
+} from "@/lib/period";
 import { canEdit, canEditFeeSplit, canViewOperations, ROLE_LABELS, useAuth } from "@/lib/auth";
 import { useBrandsChannels } from "@/lib/useData";
 import { getBrandLogo } from "@/lib/brandLogo";
@@ -30,7 +36,11 @@ export default function FeeSplitPage() {
   const [splits, setSplits] = useState<FeeSplitRow[]>([]);
   const [txns, setTxns] = useState<TransactionRow[]>([]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [closings, setClosings] = useState<BookClosingRow[]>([]);
   const [brandId, setBrandId] = useState("all");
+  const [periodFilter, setPeriodFilter] = useState<PeriodFilterState>(() =>
+    createDefaultPeriodFilter("all")
+  );
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState("");
   const [payingKey, setPayingKey] = useState<string | null>(null);
@@ -57,14 +67,16 @@ export default function FeeSplitPage() {
   async function load() {
     const sb = getSupabase();
     if (!sb) return setLoading(false);
-    const [f, t, p] = await Promise.all([
+    const [f, t, p, bc] = await Promise.all([
       sb.from("fee_splits").select("*, brands(name)").order("effective_from", { ascending: false }),
       sb.from("transactions").select("*").order("txn_date", { ascending: false }).limit(5000),
       sb.from("profiles").select("*").eq("active", true).order("full_name"),
+      sb.from("book_closings").select("*, brands(name)").order("period", { ascending: false }),
     ]);
     if (f.data) setSplits(latestFeeSplitsByBrand(f.data as FeeSplitRow[]));
     if (t.data) setTxns(t.data as TransactionRow[]);
     if (p.data) setProfiles(p.data as Profile[]);
+    if (bc.data) setClosings(bc.data as BookClosingRow[]);
     setLoading(false);
   }
   useEffect(() => {
@@ -135,9 +147,14 @@ export default function FeeSplitPage() {
     );
   }, [brands, splits, brandId]);
 
+  const periodTxns = useMemo(
+    () => filterTransactionsByPeriod(txns, periodFilter, closings, brandId),
+    [txns, periodFilter, closings, brandId]
+  );
+
   const brandSum = useMemo(
-    () => (bid: string) => summarize(txns.filter((t) => t.brand_id === bid)),
-    [txns]
+    () => (bid: string) => summarize(periodTxns.filter((t) => t.brand_id === bid)),
+    [periodTxns]
   );
   const totalNet = useMemo(
     () => visibleSplits.reduce((s, sp) => s + brandSum(sp.brand_id).operatingProfit, 0),
@@ -156,7 +173,7 @@ export default function FeeSplitPage() {
   // Total Management Fee yang sudah dibayar per (brand_id, personKey)
   const paidFeeByBrandPerson = useMemo(() => {
     const m = new Map<string, number>();
-    for (const t of txns) {
+    for (const t of periodTxns) {
       if (
         t.kind === "expense" &&
         t.payment_status === "sudah_dibayar" &&
@@ -167,7 +184,7 @@ export default function FeeSplitPage() {
       }
     }
     return m;
-  }, [txns]);
+  }, [periodTxns]);
 
   function getPersonFeeStatus(p: PersonPayoutSummary) {
     const byBrand = new Map<string, { brandId: string; brandName: string; amount: number; roles: string[] }>();
@@ -656,6 +673,13 @@ export default function FeeSplitPage() {
         </div>
         <BrandSelect brands={brands} value={brandId} onChange={setBrandId} />
       </div>
+
+      <PeriodFilterBar
+        value={periodFilter}
+        onChange={setPeriodFilter}
+        closings={closings}
+        brandId={brandId}
+      />
 
       {/* Ringkasan Laba Per Brand */}
       <Card>

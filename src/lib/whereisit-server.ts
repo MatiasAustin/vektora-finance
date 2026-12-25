@@ -20,6 +20,7 @@ export interface SafeWhereIsItConfig {
   maskedApiKey: string | null;
   source: "database" | "env" | "none";
   updatedAt: string | null;
+  dbError?: string | null;
 }
 
 /** Mask API key agar aman ditampilkan di UI, mis. "wsi_fin_••••1234". */
@@ -89,6 +90,7 @@ export function toSafeWhereIsItConfig(cfg: WhereIsItServerConfig): SafeWhereIsIt
     maskedApiKey: cfg.apiKey ? maskApiKey(cfg.apiKey) : null,
     source: cfg.source,
     updatedAt: cfg.updatedAt,
+    dbError: cfg.dbError ?? null,
   };
 }
 
@@ -136,23 +138,27 @@ export async function saveWhereIsItServerConfig(params: {
   }
 
   const now = new Date().toISOString();
-  const { error } = await db.from("app_settings").upsert(
-    {
-      key: WHEREISIT_INTEGRATION_KEY,
-      value: {
-        apiUrl: parsed.toString(),
-        apiKey: finalKey,
+  const { data: savedRow, error } = await db
+    .from("app_settings")
+    .upsert(
+      {
+        key: WHEREISIT_INTEGRATION_KEY,
+        value: {
+          apiUrl: parsed.toString(),
+          apiKey: finalKey,
+        },
+        updated_at: now,
+        updated_by: params.userId ?? null,
       },
-      updated_at: now,
-      updated_by: params.userId ?? null,
-    },
-    { onConflict: "key" }
-  );
+      { onConflict: "key" }
+    )
+    .select("key, updated_at")
+    .single();
 
-  if (error) {
+  if (error || !savedRow) {
     return {
       ok: false,
-      error: `Gagal menyimpan ke database: ${error.message}`,
+      error: `Gagal menyimpan ke database: ${error?.message ?? "Baris tidak tersimpan (cek RLS app_settings)."}`,
       status: 500,
     };
   }
@@ -163,7 +169,162 @@ export async function saveWhereIsItServerConfig(params: {
       apiUrl: parsed.toString(),
       apiKey: finalKey,
       source: "database",
-      updatedAt: now,
+      updatedAt: savedRow.updated_at ?? now,
     }),
   };
 }
+
+// ---------- Multi-Brand External Income Config ----------
+export function externalIncomeKey(brandId: string): string {
+  return `external_income:${brandId}`;
+}
+
+export async function getExternalIncomeServerConfig(params: {
+  brandId: string;
+  brandSlug?: string | null;
+  brandName?: string | null;
+  supabaseFallback?: SupabaseClient | null;
+}): Promise<WhereIsItServerConfig> {
+  const adminDb = createAdminSupabase();
+  const db = adminDb ?? params.supabaseFallback ?? null;
+
+  let dbUrl = "";
+  let dbKey = "";
+  let updatedAt: string | null = null;
+  let dbError: string | null = null;
+
+  if (db && params.brandId) {
+    const { data, error } = await db
+      .from("app_settings")
+      .select("value, updated_at")
+      .eq("key", externalIncomeKey(params.brandId))
+      .maybeSingle();
+
+    if (error) {
+      dbError = error.message;
+      console.error("[external-income] app_settings read error:", error.message);
+    } else if (data?.value && typeof data.value === "object") {
+      const val = data.value as Record<string, unknown>;
+      if (typeof val.apiUrl === "string") dbUrl = val.apiUrl.trim();
+      if (typeof val.apiKey === "string") dbKey = val.apiKey.trim();
+      updatedAt = typeof data.updated_at === "string" ? data.updated_at : null;
+    }
+  } else if (!db) {
+    dbError = "Client database server tidak tersedia.";
+  }
+
+  if (dbKey || dbUrl) {
+    return {
+      apiUrl: dbUrl,
+      apiKey: dbKey,
+      source: "database",
+      updatedAt,
+      dbError,
+    };
+  }
+
+  // Fallback ke konfigurasi legacy WhereIsIt jika brand adalah WhereIsIt
+  const isWhereIsIt =
+    params.brandSlug?.toLowerCase() === "whereisit" ||
+    Boolean(params.brandName?.toLowerCase().includes("whereisit"));
+
+  if (isWhereIsIt) {
+    return getWhereIsItServerConfig(params.supabaseFallback);
+  }
+
+  return {
+    apiUrl: "",
+    apiKey: "",
+    source: "none",
+    updatedAt: null,
+    dbError,
+  };
+}
+
+export async function saveExternalIncomeServerConfig(params: {
+  brandId: string;
+  brandSlug?: string | null;
+  brandName?: string | null;
+  apiUrl: string;
+  apiKey?: string;
+  userId?: string | null;
+  supabaseFallback?: SupabaseClient | null;
+}): Promise<{ ok: true; config: SafeWhereIsItConfig } | { ok: false; error: string; status: number }> {
+  if (!params.brandId?.trim()) {
+    return { ok: false, error: "brandId wajib dipilih.", status: 400 };
+  }
+
+  const db = createAdminSupabase() ?? params.supabaseFallback ?? null;
+  if (!db) {
+    return {
+      ok: false,
+      error: "Database Supabase belum terkonfigurasi di server.",
+      status: 503,
+    };
+  }
+
+  const cleanUrl = params.apiUrl.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(cleanUrl);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      throw new Error("Protocol harus http atau https");
+    }
+  } catch {
+    return {
+      ok: false,
+      error: "URL API Income Eksternal tidak valid. Gunakan URL lengkap (https://...).",
+      status: 400,
+    };
+  }
+
+  const existing = await getExternalIncomeServerConfig({
+    brandId: params.brandId,
+    brandSlug: params.brandSlug,
+    brandName: params.brandName,
+    supabaseFallback: params.supabaseFallback,
+  });
+  const incomingKey = params.apiKey?.trim() || "";
+  const finalKey = incomingKey || existing.apiKey;
+
+  if (!finalKey) {
+    return { ok: false, error: "API Key wajib diisi.", status: 400 };
+  }
+
+  const now = new Date().toISOString();
+  const { data: savedRow, error } = await db
+    .from("app_settings")
+    .upsert(
+      {
+        key: externalIncomeKey(params.brandId),
+        value: {
+          apiUrl: parsed.toString(),
+          apiKey: finalKey,
+        },
+        updated_at: now,
+        updated_by: params.userId ?? null,
+      },
+      { onConflict: "key" }
+    )
+    .select("key, updated_at")
+    .single();
+
+  if (error || !savedRow) {
+    return {
+      ok: false,
+      error: `Gagal menyimpan ke database: ${error?.message ?? "Baris tidak tersimpan (cek RLS app_settings)."}`,
+      status: 500,
+    };
+  }
+
+  return {
+    ok: true,
+    config: toSafeWhereIsItConfig({
+      apiUrl: parsed.toString(),
+      apiKey: finalKey,
+      source: "database",
+      updatedAt: savedRow.updated_at ?? now,
+    }),
+  };
+}
+

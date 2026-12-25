@@ -4,10 +4,26 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import { computeFeeSplit, fixedCostOpex, latestFeeSplitsByBrand, summarize } from "@/lib/types";
-import type { AssetRow, Brand, EmployeeRow, FeeSplitRow, LiabilityRow, Profile, TransactionRow } from "@/lib/types";
+import type {
+  AssetRow,
+  BookClosingRow,
+  Brand,
+  EmployeeRow,
+  FeeSplitRow,
+  LiabilityRow,
+  Profile,
+  TransactionRow,
+} from "@/lib/types";
 import { formatDateID, formatIDR } from "@/lib/format";
 import { BrandSelect, Card, EmptySupabase, StatCard } from "@/components/ui";
 import { ShareSummaryModal } from "@/components/ShareSummaryModal";
+import { PeriodFilterBar } from "@/components/PeriodFilterBar";
+import {
+  createDefaultPeriodFilter,
+  filterTransactionsByPeriod,
+  getPeriodRange,
+  type PeriodFilterState,
+} from "@/lib/period";
 import { canEdit, useAuth } from "@/lib/auth";
 
 export default function DashboardPage() {
@@ -20,7 +36,11 @@ export default function DashboardPage() {
   const [employees, setEmployees] = useState<EmployeeRow[]>([]);
   const [feeSplits, setFeeSplits] = useState<FeeSplitRow[]>([]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [closings, setClosings] = useState<BookClosingRow[]>([]);
   const [brandId, setBrandId] = useState("all");
+  const [periodFilter, setPeriodFilter] = useState<PeriodFilterState>(() =>
+    createDefaultPeriodFilter("all")
+  );
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -33,7 +53,7 @@ export default function DashboardPage() {
       setLoading(false);
       return;
     }
-    const [b, t, a, l, e, f, p] = await Promise.all([
+    const [b, t, a, l, e, f, p, bc] = await Promise.all([
       sb.from("brands").select("*").eq("is_active", true).order("name"),
       sb
         .from("transactions")
@@ -45,6 +65,7 @@ export default function DashboardPage() {
       sb.from("employees").select("*, brands(name)").eq("is_active", true),
       sb.from("fee_splits").select("*, brands(name)").order("effective_from", { ascending: false }),
       sb.from("profiles").select("*").eq("active", true).order("full_name"),
+      sb.from("book_closings").select("*, brands(name)").order("period", { ascending: false }),
     ]);
     const firstError = [b, t, a, l, e, f].find((r) => r.error)?.error;
     if (firstError) {
@@ -59,6 +80,7 @@ export default function DashboardPage() {
     if (e.data) setEmployees(e.data as EmployeeRow[]);
     if (f.data) setFeeSplits(latestFeeSplitsByBrand(f.data as FeeSplitRow[]));
     if (p.data) setProfiles(p.data as Profile[]);
+    if (bc.data) setClosings(bc.data as BookClosingRow[]);
     setLastLoadedAt(new Date());
     setLoading(false);
   }, []);
@@ -73,11 +95,38 @@ export default function DashboardPage() {
     setRefreshing(false);
   }
 
-  const filteredTxns = useMemo(
-    () => (brandId === "all" ? txns : txns.filter((t) => t.brand_id === brandId)),
-    [txns, brandId]
+  const periodRange = useMemo(
+    () => getPeriodRange(periodFilter, closings, brandId),
+    [periodFilter, closings, brandId]
   );
-  const sum = useMemo(() => summarize(filteredTxns), [filteredTxns]);
+
+  const periodTxns = useMemo(
+    () => filterTransactionsByPeriod(txns, periodFilter, closings, brandId),
+    [txns, periodFilter, closings, brandId]
+  );
+
+  const filteredTxns = useMemo(
+    () => (brandId === "all" ? periodTxns : periodTxns.filter((t) => t.brand_id === brandId)),
+    [periodTxns, brandId]
+  );
+
+  const rawSum = useMemo(() => summarize(filteredTxns), [filteredTxns]);
+  const activeClosing = periodFilter.mode === "closing" ? periodRange.closing : undefined;
+  const sum = useMemo(() => {
+    if (activeClosing) {
+      return {
+        income: activeClosing.income,
+        expense: activeClosing.expense,
+        debtPaid: activeClosing.debt_paid,
+        feePaid: activeClosing.fee_paid,
+        belumReimburse: activeClosing.belum_reimburse,
+        operatingProfit: activeClosing.operating_profit,
+        net: activeClosing.net_cash,
+      };
+    }
+    return rawSum;
+  }, [activeClosing, rawSum]);
+
   const totalAssets = useMemo(
     () =>
       assets
@@ -101,10 +150,10 @@ export default function DashboardPage() {
     [filteredTxns]
   );
 
-  // Ringkasan per brand untuk bagian "Cards" Finora
+  // Ringkasan per brand untuk bagian "Cards" Finora (mengikuti filter periode aktif)
   const perBrandSummary = useMemo(() => {
     const byBrand = new Map<string, TransactionRow[]>();
-    for (const t of txns) {
+    for (const t of periodTxns) {
       const list = byBrand.get(t.brand_id) ?? [];
       list.push(t);
       byBrand.set(t.brand_id, list);
@@ -112,7 +161,7 @@ export default function DashboardPage() {
     const m = new Map<string, ReturnType<typeof summarize>>();
     for (const [bid, list] of byBrand) m.set(bid, summarize(list));
     return m;
-  }, [txns]);
+  }, [periodTxns]);
 
   const activeSplit = useMemo(() => {
     if (brandId !== "all") return feeSplits.find((f) => f.brand_id === brandId);
@@ -382,6 +431,13 @@ export default function DashboardPage() {
           </button>
         </div>
       </section>
+
+      <PeriodFilterBar
+        value={periodFilter}
+        onChange={setPeriodFilter}
+        closings={closings}
+        brandId={brandId}
+      />
 
       {/* CARDS SECTION — Kartu glossy bergaya VISA / Mastercard Finora untuk tiap Brand + kartu Holding */}
       <section>

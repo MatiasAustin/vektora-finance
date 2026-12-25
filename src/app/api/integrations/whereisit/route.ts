@@ -76,7 +76,10 @@ export async function GET(request: NextRequest) {
   if (!auth.ok) return auth.response;
 
   const cfg = await getWhereIsItServerConfig(auth.supabase);
-  return NextResponse.json(toSafeWhereIsItConfig(cfg), { status: 200 });
+  return NextResponse.json(toSafeWhereIsItConfig(cfg), {
+    status: 200,
+    headers: { "Cache-Control": "no-store" },
+  });
 }
 
 export async function PUT(request: NextRequest) {

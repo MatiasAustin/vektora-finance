@@ -11,6 +11,12 @@ import { AccessDenied, BrandSelect, Card, EmptySupabase, ReadOnlyNotice, StatCar
 import { canEdit, canManageTeam, canViewOperations, useAuth } from "@/lib/auth";
 import { useBrandsChannels } from "@/lib/useData";
 import { buildAutoInvoiceNumber } from "@/lib/brandLogo";
+import { PeriodFilterBar } from "@/components/PeriodFilterBar";
+import {
+  createDefaultPeriodFilter,
+  filterTransactionsByPeriod,
+  type PeriodFilterState,
+} from "@/lib/period";
 
 type FormMode = "income" | "expense" | "debt";
 
@@ -57,6 +63,9 @@ function TransactionsContent() {
   const [brandId, setBrandId] = useState("all");
   const [status, setStatus] = useState("all");
   const [kind, setKind] = useState("all");
+  const [periodFilter, setPeriodFilter] = useState<PeriodFilterState>(() =>
+    createDefaultPeriodFilter("all")
+  );
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState("");
   const [msgTone, setMsgTone] = useState<"info" | "error">("info");
@@ -179,15 +188,20 @@ function TransactionsContent() {
     if (brands.length && !form.brand_id) setForm((f) => ({ ...f, brand_id: brands[0].id }));
   }, [brands, form.brand_id]);
 
+  const periodRows = useMemo(
+    () => filterTransactionsByPeriod(rows, periodFilter, closings, brandId),
+    [rows, periodFilter, closings, brandId]
+  );
+
   const filtered = useMemo(
     () =>
-      rows.filter(
+      periodRows.filter(
         (t) =>
           (brandId === "all" || t.brand_id === brandId) &&
           (status === "all" || t.payment_status === status) &&
           (kind === "all" || t.kind === kind)
       ),
-    [rows, brandId, status, kind]
+    [periodRows, brandId, status, kind]
   );
   const sum = useMemo(() => summarize(filtered), [filtered]);
 
@@ -605,14 +619,21 @@ function TransactionsContent() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Link
-            href="/whereisit-income"
+            href="/external-income"
             className="rounded-2xl border border-blue-400/30 bg-blue-500/15 px-3 py-1.5 text-[11px] font-semibold text-blue-200 transition hover:bg-blue-500/25"
           >
-            WhereIsIt Income ↗
+            Income Eksternal ↗
           </Link>
           <BrandSelect brands={brands} value={brandId} onChange={setBrandId} />
         </div>
       </div>
+
+      <PeriodFilterBar
+        value={periodFilter}
+        onChange={setPeriodFilter}
+        closings={closings}
+        brandId={brandId}
+      />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Income" value={formatIDR(sum.income)} tone="positive" />

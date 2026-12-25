@@ -9,6 +9,9 @@ import { createServerSupabase, isSupabaseConfigured } from "@/lib/supabase";
  */
 export async function middleware(request: NextRequest) {
   if (!isSupabaseConfigured) return NextResponse.next();
+  if (request.nextUrl.pathname.startsWith("/api/mcp")) {
+    return NextResponse.next();
+  }
 
   const response = NextResponse.next({ request });
   const supabase = createServerSupabase(request, response);

@@ -356,6 +356,26 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "create_employee",
+    description:
+      "Daftarkan karyawan atau anggota tim management baru untuk suatu brand (menolak duplikat nama pada brand yang sama).",
+    inputSchema: {
+      type: "object",
+      required: ["brandId", "name"],
+      properties: {
+        brandId: { type: "string" },
+        name: { type: "string" },
+        role: { type: "string" },
+        team: { type: "string" },
+        monthlySalary: { type: "number" },
+        isFixedCost: { type: "boolean" },
+        isManagement: { type: "boolean" },
+        isActive: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -1302,6 +1322,76 @@ export async function POST(request: NextRequest) {
         }
 
         return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ feeSplit: updated }) });
+      }
+
+      case "create_employee": {
+        const brandId = typeof args.brandId === "string" ? args.brandId.trim() : "";
+        const name = typeof args.name === "string" ? args.name.trim() : "";
+        if (!brandId) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: "brandId wajib diisi." }, true) });
+        }
+        if (!name) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: "name wajib diisi." }, true) });
+        }
+
+        const role = typeof args.role === "string" && args.role.trim() ? args.role.trim() : null;
+        const team = typeof args.team === "string" && args.team.trim() ? args.team.trim() : null;
+        const monthlySalary = args.monthlySalary !== undefined ? Number(args.monthlySalary) : 0;
+        if (!Number.isFinite(monthlySalary) || monthlySalary < 0) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult({ error: "monthlySalary harus berupa angka >= 0." }, true),
+          });
+        }
+        const isFixedCost = typeof args.isFixedCost === "boolean" ? args.isFixedCost : false;
+        const isManagement = typeof args.isManagement === "boolean" ? args.isManagement : false;
+        const isActive = typeof args.isActive === "boolean" ? args.isActive : true;
+
+        const { data: existingRows, error: dupErr } = await adminDb
+          .from("employees")
+          .select("id, name")
+          .eq("brand_id", brandId);
+        if (dupErr) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: dupErr.message }, true) });
+        }
+
+        const normalizedName = name.toLowerCase();
+        const duplicate = (existingRows ?? []).find(
+          (row: { id: string; name: string | null }) =>
+            String(row.name || "").trim().toLowerCase() === normalizedName
+        );
+        if (duplicate) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult(
+              { error: `Karyawan dengan nama "${name}" sudah terdaftar pada brand ini (id: ${duplicate.id}).` },
+              true
+            ),
+          });
+        }
+
+        const { data: created, error: insertErr } = await adminDb
+          .from("employees")
+          .insert({
+            brand_id: brandId,
+            name,
+            role,
+            team,
+            monthly_salary: monthlySalary,
+            is_fixed_cost: isFixedCost,
+            is_management: isManagement,
+            is_active: isActive,
+          })
+          .select("*, brands(name)")
+          .single();
+
+        if (insertErr) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: insertErr.message }, true) });
+        }
+
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ employee: created }) });
       }
 
       default:

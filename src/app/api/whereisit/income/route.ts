@@ -48,11 +48,15 @@ export async function GET(request: NextRequest) {
   if (!endpoint || !apiKey) {
     return NextResponse.json(
       {
-        code: "NOT_CONFIGURED",
-        error:
-          "Integrasi WhereIsIt belum dikonfigurasi. Silakan atur URL dan API Key melalui tombol Konfigurasi API WhereIsIt.",
+        code: cfg.dbError ? "DB_ERROR" : "NOT_CONFIGURED",
+        error: cfg.dbError
+          ? `Gagal membaca konfigurasi WhereIsIt dari database: ${cfg.dbError}`
+          : "Integrasi WhereIsIt belum dikonfigurasi. Silakan atur URL dan API Key melalui tombol Konfigurasi API WhereIsIt.",
       },
-      { status: 503 }
+      {
+        status: 503,
+        headers: { "Cache-Control": "no-store" },
+      }
     );
   }
 

@@ -10,6 +10,7 @@ export interface WhereIsItServerConfig {
   apiKey: string;
   source: "database" | "env" | "none";
   updatedAt: string | null;
+  dbError?: string | null;
 }
 
 export interface SafeWhereIsItConfig {
@@ -39,11 +40,13 @@ export function maskApiKey(rawKey: string): string {
 export async function getWhereIsItServerConfig(
   supabaseFallback?: SupabaseClient | null
 ): Promise<WhereIsItServerConfig> {
-  const db = createAdminSupabase() ?? supabaseFallback ?? null;
+  const adminDb = createAdminSupabase();
+  const db = adminDb ?? supabaseFallback ?? null;
 
   let dbUrl = "";
   let dbKey = "";
   let updatedAt: string | null = null;
+  let dbError: string | null = null;
 
   if (db) {
     const { data, error } = await db
@@ -52,12 +55,17 @@ export async function getWhereIsItServerConfig(
       .eq("key", WHEREISIT_INTEGRATION_KEY)
       .maybeSingle();
 
-    if (!error && data?.value && typeof data.value === "object") {
+    if (error) {
+      dbError = error.message;
+      console.error("[whereisit-server] app_settings read error:", error.message);
+    } else if (data?.value && typeof data.value === "object") {
       const val = data.value as Record<string, unknown>;
       if (typeof val.apiUrl === "string") dbUrl = val.apiUrl.trim();
       if (typeof val.apiKey === "string") dbKey = val.apiKey.trim();
       updatedAt = typeof data.updated_at === "string" ? data.updated_at : null;
     }
+  } else {
+    dbError = "Client database server tidak tersedia.";
   }
 
   const envUrl = process.env.WHEREISIT_INCOME_API_URL?.trim() || "";
@@ -70,7 +78,7 @@ export async function getWhereIsItServerConfig(
   if (dbKey || dbUrl) source = "database";
   else if (envKey || envUrl) source = "env";
 
-  return { apiUrl, apiKey, source, updatedAt };
+  return { apiUrl, apiKey, source, updatedAt, dbError };
 }
 
 export function toSafeWhereIsItConfig(cfg: WhereIsItServerConfig): SafeWhereIsItConfig {

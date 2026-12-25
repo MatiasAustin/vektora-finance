@@ -21,6 +21,26 @@ export default function TeamPage() {
   const { brands } = useBrandsChannels();
   const [rows, setRows] = useState<Profile[]>([]);
   const [employees, setEmployees] = useState<EmployeeRow[]>([]);
+  const [inviteMembers, setInviteMembers] = useState<
+    {
+      memberKey: string;
+      profileId: string | null;
+      employeeId: string | null;
+      name: string;
+      role: string;
+      currentEmail: string | null;
+      isDummyEmail: boolean;
+      hasRealEmail: boolean;
+      invitationStatus: "belum_diundang" | "terkirim" | "diterima" | "kedaluwarsa";
+      invitedEmail: string | null;
+      sentAt: string | null;
+      expiresAt: string | null;
+      acceptedAt: string | null;
+    }[]
+  >([]);
+  const [inviteEmails, setInviteEmails] = useState<Record<string, string>>({});
+  const [inviteBusyKey, setInviteBusyKey] = useState<string | null>(null);
+  const [inviteMsg, setInviteMsg] = useState("");
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState("");
   const [form, setForm] = useState({
@@ -36,17 +56,58 @@ export default function TeamPage() {
   async function load() {
     const sb = getSupabase();
     if (!sb) return setLoading(false);
-    const [p, e] = await Promise.all([
+    const [p, e, invRes] = await Promise.all([
       sb.from("profiles").select("*").order("full_name"),
       sb.from("employees").select("*, brands(name)").order("name"),
+      fetch("/api/invitations", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : { members: [] }))
+        .catch(() => ({ members: [] })),
     ]);
     if (p.data) setRows(p.data as Profile[]);
     if (e.data) setEmployees(e.data as EmployeeRow[]);
+    if (Array.isArray(invRes?.members)) setInviteMembers(invRes.members);
     setLoading(false);
   }
   useEffect(() => {
     load();
   }, []);
+
+  async function sendInvite(m: {
+    memberKey: string;
+    profileId: string | null;
+    employeeId: string | null;
+    name: string;
+    invitedEmail: string | null;
+  }) {
+    if (!canManageTeam(role)) return;
+    const email = (inviteEmails[m.memberKey] ?? m.invitedEmail ?? "").trim();
+    if (!email) {
+      setInviteMsg(`Masukkan email asli untuk ${m.name} terlebih dahulu.`);
+      return;
+    }
+    setInviteBusyKey(m.memberKey);
+    setInviteMsg("");
+    try {
+      const res = await fetch("/api/invitations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          profileId: m.profileId,
+          employeeId: m.employeeId,
+          email,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string; invitedEmail?: string };
+      if (!res.ok) {
+        setInviteMsg(`Gagal undang ${m.name}: ${json.error || `HTTP ${res.status}`}`);
+        return;
+      }
+      setInviteMsg(`Undangan terkirim ke ${json.invitedEmail} untuk ${m.name} (berlaku 7 hari).`);
+      await load();
+    } finally {
+      setInviteBusyKey(null);
+    }
+  }
 
   function toggleBrand(id: string) {
     setForm((f) => ({
@@ -478,6 +539,97 @@ export default function TeamPage() {
               Belum ada profil pengguna terdaftar.
             </li>
           )}
+        </ul>
+      </Card>
+
+      <Card>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-white sm:text-base">
+              Undangan Email Asli Member Tim
+            </h3>
+            <p className="text-xs text-slate-400">
+              Kirim tautan undangan sekali pakai (berlaku 7 hari) agar member mengganti email dummy dengan email asli dan membuat kata sandi sendiri tanpa memutus riwayat profil/fee/payslip.
+            </p>
+          </div>
+          <span className="rounded-full bg-blue-500/20 px-3 py-1 text-[10px] font-semibold text-blue-200 ring-1 ring-blue-400/30">
+            {inviteMembers.filter((m) => m.hasRealEmail).length}/{inviteMembers.length} Email Asli
+          </span>
+        </div>
+
+        {inviteMsg && (
+          <p className="mt-3 rounded-xl border border-blue-400/25 bg-blue-500/10 px-3.5 py-2 text-xs text-blue-100">
+            {inviteMsg}
+          </p>
+        )}
+
+        <ul className="mt-3 space-y-2.5">
+          {inviteMembers.map((m) => {
+            const badge =
+              m.invitationStatus === "diterima"
+                ? { label: "Diterima", cls: "bg-emerald-500/20 text-emerald-200 ring-emerald-400/30" }
+                : m.invitationStatus === "terkirim"
+                ? { label: "Terkirim", cls: "bg-blue-500/20 text-blue-200 ring-blue-400/30" }
+                : m.invitationStatus === "kedaluwarsa"
+                ? { label: "Kedaluwarsa", cls: "bg-rose-500/20 text-rose-200 ring-rose-400/30" }
+                : { label: "Belum Diundang", cls: "bg-amber-500/20 text-amber-200 ring-amber-400/30" };
+
+            return (
+              <li
+                key={m.memberKey}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-3.5 py-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-white">{m.name}</span>
+                    <span className="text-[11px] text-slate-400">({m.role})</span>
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ${badge.cls}`}>
+                      {badge.label}
+                    </span>
+                    {m.isDummyEmail && (
+                      <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-amber-200">
+                        Email Dummy
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Email saat ini: <b className="text-slate-200">{m.currentEmail ?? "Belum punya akun"}</b>
+                    {m.invitedEmail && m.invitationStatus === "terkirim" && (
+                      <> · Diundang ke: <b className="text-blue-200">{m.invitedEmail}</b> (s/d {m.expiresAt?.slice(0, 10)})</>
+                    )}
+                  </p>
+                </div>
+
+                {canManageTeam(role) && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="email"
+                      value={inviteEmails[m.memberKey] ?? (m.hasRealEmail ? m.currentEmail ?? "" : m.invitedEmail ?? "")}
+                      onChange={(e) =>
+                        setInviteEmails((prev) => ({ ...prev, [m.memberKey]: e.target.value }))
+                      }
+                      placeholder="nama@email-asli.com"
+                      className="w-52 rounded-xl border border-white/15 bg-black/30 px-3 py-1.5 text-xs text-white outline-none focus:border-blue-400"
+                    />
+                    <button
+                      type="button"
+                      disabled={inviteBusyKey === m.memberKey}
+                      onClick={() => sendInvite(m)}
+                      className="rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-500 disabled:opacity-50"
+                    >
+                      {inviteBusyKey === m.memberKey
+                        ? "Mengirim…"
+                        : m.invitationStatus === "terkirim" || m.invitationStatus === "kedaluwarsa"
+                        ? "Kirim Ulang"
+                        : m.invitationStatus === "diterima"
+                        ? "Ganti / Undang Lagi"
+                        : "Kirim Undangan"}
+                    </button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ul>
       </Card>
     </div>

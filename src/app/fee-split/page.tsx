@@ -11,6 +11,7 @@ import { PeriodFilterBar } from "@/components/PeriodFilterBar";
 import {
   createDefaultPeriodFilter,
   filterTransactionsByPeriod,
+  getPeriodRange,
   type PeriodFilterState,
 } from "@/lib/period";
 import { canEdit, canEditFeeSplit, canViewOperations, ROLE_LABELS, useAuth } from "@/lib/auth";
@@ -164,6 +165,53 @@ export default function FeeSplitPage() {
       await Promise.all([loadAnnual(year), load()]);
     } finally {
       setDisbursingBrandId(null);
+    }
+  }
+
+  const [emailSlipBusy, setEmailSlipBusy] = useState<string | null>(null);
+  const [emailSlipMsg, setEmailSlipMsg] = useState("");
+
+  async function sendFeeSlipEmail(opts: { memberKey?: string; profileId?: string | null; sendAll?: boolean }) {
+    if (!editable) return;
+    setEmailSlipBusy(opts.sendAll ? "all" : opts.memberKey ?? "one");
+    setEmailSlipMsg("");
+    try {
+      const range = getPeriodRange(periodFilter, closings, brandId);
+      const startDate = range.start;
+      const endDate = range.end;
+      const res = await fetch("/api/slips/send-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "management_fee",
+          brandId,
+          startDate,
+          endDate,
+          profileId: opts.profileId ?? undefined,
+          memberKey: opts.memberKey,
+          sendAll: opts.sendAll,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        sent?: { name: string; email: string }[];
+        failed?: { name: string; email: string; reason?: string }[];
+        skipped?: { name: string; reason?: string }[];
+      };
+      if (!res.ok) {
+        setEmailSlipMsg(`Gagal kirim slip: ${json.error || `HTTP ${res.status}`}`);
+        return;
+      }
+      const sentNames = (json.sent ?? []).map((x) => `${x.name} (${x.email})`).join(", ");
+      const skipNames = (json.skipped ?? []).map((x) => `${x.name}: ${x.reason}`).join("; ");
+      const failNames = (json.failed ?? []).map((x) => `${x.name}: ${x.reason}`).join("; ");
+      const parts: string[] = [];
+      if (sentNames) parts.push(`Terkirim: ${sentNames}`);
+      if (skipNames) parts.push(`Dilewati: ${skipNames}`);
+      if (failNames) parts.push(`Gagal: ${failNames}`);
+      setEmailSlipMsg(parts.join(" | ") || "Tidak ada slip yang dikirim.");
+    } finally {
+      setEmailSlipBusy(null);
     }
   }
 
@@ -750,10 +798,27 @@ export default function FeeSplitPage() {
                 mengurangi saldo kas otomatis.
               </p>
             </div>
-            <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-emerald-500/20 px-3 py-1 text-[10px] font-semibold leading-none text-emerald-200 ring-1 ring-emerald-400/30">
-              {perPersonTotals.filter((p) => p.managementFeeTotal > 0).length} Penerima
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {editable && (
+                <button
+                  type="button"
+                  disabled={emailSlipBusy === "all"}
+                  onClick={() => sendFeeSlipEmail({ sendAll: true })}
+                  className="rounded-xl bg-blue-600 px-3 py-1.5 text-[11px] font-bold text-white shadow shadow-blue-600/30 hover:bg-blue-500 disabled:opacity-50"
+                >
+                  {emailSlipBusy === "all" ? "Mengirim…" : "Kirim Semua ke Email Asli"}
+                </button>
+              )}
+              <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-emerald-500/20 px-3 py-1 text-[10px] font-semibold leading-none text-emerald-200 ring-1 ring-emerald-400/30">
+                {perPersonTotals.filter((p) => p.managementFeeTotal > 0).length} Penerima
+              </span>
+            </div>
           </div>
+          {emailSlipMsg && (
+            <p className="mt-2.5 rounded-xl border border-blue-400/25 bg-blue-500/10 px-3 py-2 text-xs text-blue-100">
+              {emailSlipMsg}
+            </p>
+          )}
           <ul className="mt-3 space-y-2 text-xs">
             {perPersonTotals
               .filter((p) => p.managementFeeTotal > 0)
@@ -816,6 +881,16 @@ export default function FeeSplitPage() {
                               : feeStatus.alreadyPaid > 0
                               ? `✓ Paid (${formatIDR(feeStatus.remaining)})`
                               : "✓ Paid"}
+                          </button>
+                        )}
+                        {editable && (
+                          <button
+                            type="button"
+                            disabled={emailSlipBusy === p.key}
+                            onClick={() => sendFeeSlipEmail({ memberKey: p.key, profileId: p.profileId })}
+                            className="rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-emerald-500/30 disabled:opacity-50"
+                          >
+                            {emailSlipBusy === p.key ? "Mengirim…" : "Kirim Email"}
                           </button>
                         )}
                         <button

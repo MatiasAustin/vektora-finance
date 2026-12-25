@@ -190,6 +190,49 @@ export default function PayslipsPage() {
     return `https://wa.me/?text=${encodeURIComponent(text)}`;
   }
 
+  const [emailBusy, setEmailBusy] = useState<string | null>(null);
+  const [emailMsg, setEmailMsg] = useState("");
+
+  async function sendPayslipEmail(opts: { payslipId?: string; sendAll?: boolean }) {
+    if (!editable) return;
+    setEmailBusy(opts.sendAll ? "all" : opts.payslipId ?? "one");
+    setEmailMsg("");
+    try {
+      const res = await fetch("/api/slips/send-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "payslip",
+          payslipId: opts.payslipId,
+          brandId,
+          period: opts.sendAll ? gen.period : undefined,
+          sendAll: opts.sendAll,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        sent?: { name: string; email: string }[];
+        failed?: { name: string; email: string; reason?: string }[];
+        skipped?: { name: string; reason?: string }[];
+      };
+      if (!res.ok) {
+        setEmailMsg(`Gagal kirim slip gaji: ${json.error || `HTTP ${res.status}`}`);
+        return;
+      }
+      const sentNames = (json.sent ?? []).map((x) => `${x.name} (${x.email})`).join(", ");
+      const skipNames = (json.skipped ?? []).map((x) => `${x.name}: ${x.reason}`).join("; ");
+      const failNames = (json.failed ?? []).map((x) => `${x.name}: ${x.reason}`).join("; ");
+      const parts: string[] = [];
+      if (sentNames) parts.push(`Terkirim: ${sentNames}`);
+      if (skipNames) parts.push(`Dilewati: ${skipNames}`);
+      if (failNames) parts.push(`Gagal: ${failNames}`);
+      setEmailMsg(parts.join(" | ") || "Tidak ada slip gaji yang dikirim.");
+      if ((json.sent ?? []).length > 0) load();
+    } finally {
+      setEmailBusy(null);
+    }
+  }
+
   if (!isSupabaseConfigured) return <EmptySupabase />;
   if (authLoading || loading) return <p className="text-blue-200/70">Memuat slip gaji…</p>;
   if (!canViewPayslips(role)) {
@@ -326,8 +369,27 @@ export default function PayslipsPage() {
       <div className="grid gap-4 lg:grid-cols-12">
         {/* Daftar Slip (Satu kartu interaktif per baris, tanpa dua tombol kembar) */}
         <Card className="lg:col-span-5">
-          <h3 className="text-sm font-bold text-white">Daftar Slip ({visibleSlips.length})</h3>
-          <p className="text-[11px] text-slate-400">Klik baris untuk membuka rincian &amp; cetak slip.</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-white">Daftar Slip ({visibleSlips.length})</h3>
+              <p className="text-[11px] text-slate-400">Klik baris untuk membuka rincian &amp; cetak slip.</p>
+            </div>
+            {editable && visibleSlips.length > 0 && (
+              <button
+                type="button"
+                disabled={emailBusy === "all"}
+                onClick={() => sendPayslipEmail({ sendAll: true })}
+                className="rounded-xl bg-blue-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-blue-500 disabled:opacity-50"
+              >
+                {emailBusy === "all" ? "Mengirim…" : "Kirim Semua ke Email Asli"}
+              </button>
+            )}
+          </div>
+          {emailMsg && (
+            <p className="mt-2.5 rounded-xl border border-blue-400/25 bg-blue-500/10 px-3 py-2 text-xs text-blue-100">
+              {emailMsg}
+            </p>
+          )}
           <ul className="mt-3 space-y-2">
             {visibleSlips.map((s) => {
               const isSelected = selected?.id === s.id;
@@ -563,6 +625,14 @@ export default function PayslipsPage() {
                 </button>
                 {editable && (
                   <>
+                    <button
+                      type="button"
+                      disabled={emailBusy === selected.id}
+                      onClick={() => sendPayslipEmail({ payslipId: selected.id })}
+                      className="rounded-xl bg-blue-500 px-3.5 py-2 text-xs font-bold text-white hover:bg-blue-400 disabled:opacity-50"
+                    >
+                      {emailBusy === selected.id ? "Mengirim…" : "Kirim Email"}
+                    </button>
                     <a
                       href={waLink(selected)}
                       target="_blank"

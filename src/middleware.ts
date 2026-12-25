@@ -9,7 +9,13 @@ import { createServerSupabase, isSupabaseConfigured } from "@/lib/supabase";
  */
 export async function middleware(request: NextRequest) {
   if (!isSupabaseConfigured) return NextResponse.next();
-  if (request.nextUrl.pathname.startsWith("/api/mcp")) {
+  const path = request.nextUrl.pathname;
+  if (
+    path.startsWith("/api/mcp") ||
+    path.startsWith("/invite") ||
+    path.startsWith("/api/invitations/verify") ||
+    path.startsWith("/api/invitations/accept")
+  ) {
     return NextResponse.next();
   }
 

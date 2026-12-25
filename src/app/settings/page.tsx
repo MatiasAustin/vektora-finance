@@ -44,6 +44,18 @@ export default function SettingsPage() {
   const [newToken, setNewToken] = useState<string | null>(null);
   const [tokenName, setTokenName] = useState("");
 
+  const [emailProvider, setEmailProvider] = useState<"resend" | "smtp">("resend");
+  const [emailFrom, setEmailFrom] = useState("");
+  const [resendKey, setResendKey] = useState("");
+  const [smtpHost, setSmtpHost] = useState("");
+  const [smtpPort, setSmtpPort] = useState("587");
+  const [smtpUser, setSmtpUser] = useState("");
+  const [smtpPass, setSmtpPass] = useState("");
+  const [emailMasked, setEmailMasked] = useState<string | null>(null);
+  const [emailConfigured, setEmailConfigured] = useState(false);
+  const [emailBusy, setEmailBusy] = useState(false);
+  const [emailMsg, setEmailMsg] = useState("");
+
   useEffect(() => {
     if (brands.length && !selectedBrandId) {
       setSelectedBrandId(brands[0].id);
@@ -88,14 +100,78 @@ export default function SettingsPage() {
     }
   }, []);
 
+  const loadEmailStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/integrations/email", { cache: "no-store" });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        configured?: boolean;
+        provider?: "resend" | "smtp" | null;
+        fromEmail?: string;
+        maskedSecret?: string | null;
+        smtpHost?: string;
+        smtpPort?: number;
+        smtpUser?: string;
+      };
+      setEmailConfigured(Boolean(json.configured));
+      if (json.provider) setEmailProvider(json.provider);
+      if (json.fromEmail) setEmailFrom(json.fromEmail);
+      if (json.smtpHost) setSmtpHost(json.smtpHost);
+      if (json.smtpPort) setSmtpPort(String(json.smtpPort));
+      if (json.smtpUser) setSmtpUser(json.smtpUser);
+      setEmailMasked(json.maskedSecret ?? null);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  async function saveEmailConfig(e: React.FormEvent) {
+    e.preventDefault();
+    setEmailBusy(true);
+    setEmailMsg("");
+    try {
+      const res = await fetch("/api/integrations/email", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: emailProvider,
+          fromEmail: emailFrom,
+          resendApiKey: resendKey || undefined,
+          smtpHost,
+          smtpPort: Number(smtpPort || 587),
+          smtpUser,
+          smtpPass: smtpPass || undefined,
+          smtpSecure: Number(smtpPort || 587) === 465,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        configured?: boolean;
+        maskedSecret?: string | null;
+      };
+      if (!res.ok) {
+        setEmailMsg(json.error || `Gagal simpan (HTTP ${res.status})`);
+        return;
+      }
+      setEmailConfigured(Boolean(json.configured));
+      setEmailMasked(json.maskedSecret ?? null);
+      setResendKey("");
+      setSmtpPass("");
+      setEmailMsg("Konfigurasi pengirim email tersimpan.");
+    } finally {
+      setEmailBusy(false);
+    }
+  }
+
   useEffect(() => {
     if (!authLoading && (role === "admin" || role === "management") && selectedBrandId) {
       loadExternalStatus(selectedBrandId);
     }
     if (!authLoading && role === "admin") {
       loadMcpStatus();
+      loadEmailStatus();
     }
-  }, [authLoading, role, selectedBrandId, loadExternalStatus, loadMcpStatus]);
+  }, [authLoading, role, selectedBrandId, loadExternalStatus, loadMcpStatus, loadEmailStatus]);
 
   async function createMcpToken(e: React.FormEvent) {
     e.preventDefault();
@@ -433,6 +509,125 @@ export default function SettingsPage() {
           </Link>
         </div>
       </Card>
+
+      {role === "admin" && (
+        <Card>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-white">Pengirim Email (Undangan &amp; Slip)</h3>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Digunakan untuk mengirim link undangan tim, slip management fee, dan slip gaji ke email asli member.
+              </p>
+            </div>
+            <span
+              className={`rounded-full px-3 py-1 text-[10px] font-semibold ring-1 ${
+                emailConfigured
+                  ? "bg-emerald-500/20 text-emerald-200 ring-emerald-400/30"
+                  : "bg-amber-500/20 text-amber-200 ring-amber-400/30"
+              }`}
+            >
+              {emailConfigured ? `Terhubung (${emailProvider.toUpperCase()})` : "Belum Dikonfigurasi"}
+            </span>
+          </div>
+
+          <form onSubmit={saveEmailConfig} className="mt-4 space-y-3 text-xs">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="block">
+                <span className="text-blue-200">Provider Email</span>
+                <select
+                  value={emailProvider}
+                  onChange={(e) => setEmailProvider(e.target.value as "resend" | "smtp")}
+                  className="mt-1 w-full rounded-xl border px-3 py-2 text-xs text-white"
+                >
+                  <option value="resend">Resend API</option>
+                  <option value="smtp">SMTP (Gmail / Zoho / Custom)</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className="text-blue-200">From Email</span>
+                <input
+                  type="text"
+                  value={emailFrom}
+                  onChange={(e) => setEmailFrom(e.target.value)}
+                  placeholder="Vektora Finance <finance@vektora.id>"
+                  className="mt-1 w-full rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white"
+                />
+              </label>
+            </div>
+
+            {emailProvider === "resend" ? (
+              <label className="block">
+                <span className="text-blue-200">
+                  Resend API Key {emailMasked ? `(tersimpan: ${emailMasked})` : ""}
+                </span>
+                <input
+                  type="password"
+                  value={resendKey}
+                  onChange={(e) => setResendKey(e.target.value)}
+                  placeholder="re_..."
+                  className="mt-1 w-full rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white"
+                />
+              </label>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="text-blue-200">SMTP Host</span>
+                  <input
+                    type="text"
+                    value={smtpHost}
+                    onChange={(e) => setSmtpHost(e.target.value)}
+                    placeholder="smtp.gmail.com"
+                    className="mt-1 w-full rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-blue-200">SMTP Port</span>
+                  <input
+                    type="number"
+                    value={smtpPort}
+                    onChange={(e) => setSmtpPort(e.target.value)}
+                    placeholder="587"
+                    className="mt-1 w-full rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-blue-200">SMTP Username</span>
+                  <input
+                    type="text"
+                    value={smtpUser}
+                    onChange={(e) => setSmtpUser(e.target.value)}
+                    placeholder="finance@gmail.com"
+                    className="mt-1 w-full rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-blue-200">
+                    SMTP Password {emailMasked ? `(tersimpan: ${emailMasked})` : ""}
+                  </span>
+                  <input
+                    type="password"
+                    value={smtpPass}
+                    onChange={(e) => setSmtpPass(e.target.value)}
+                    placeholder="App Password"
+                    className="mt-1 w-full rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white"
+                  />
+                </label>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="submit"
+                disabled={emailBusy}
+                className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-500 disabled:opacity-50"
+              >
+                {emailBusy ? "Menyimpan…" : "Simpan Konfigurasi Email"}
+              </button>
+              {emailMsg && <span className="text-xs text-blue-200">{emailMsg}</span>}
+            </div>
+          </form>
+        </Card>
+      )}
 
       <WhereIsItConfigModal
         open={configOpen}

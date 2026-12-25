@@ -14,6 +14,8 @@ import {
   listDividendAccruals,
   recordClosingDividendAccruals,
 } from "@/lib/dividend-accruals";
+import { createAndSendInvitation, listTeamInvitationStatus } from "@/lib/invitations";
+import { sendManagementFeeSlips, sendPayslipsByEmail } from "@/lib/slip-mailer";
 import {
   accumulateDividendAccruals,
   aggregateFeeSplitByPerson,
@@ -426,6 +428,49 @@ const TOOLS = [
         disbursementDate: { type: "string", description: "YYYY-MM-DD (default hari ini Asia/Jakarta)" },
         paymentMethod: { type: "string" },
         notes: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_team_invitations",
+    description:
+      "Lihat daftar member tim beserta status email (dummy vs asli) dan status undangan (belum_diundang, terkirim, diterima, kedaluwarsa). Tidak pernah menampilkan token atau link undangan.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "invite_team_member",
+    description:
+      "Kirim tautan undangan sekali pakai ke email asli member tim agar member membuat kata sandi sendiri dan mengganti email dummy pada akun/profil yang sama. Token dan link hanya dikirim ke email, tidak ditampilkan di response.",
+    inputSchema: {
+      type: "object",
+      required: ["email"],
+      properties: {
+        profileId: { type: "string" },
+        employeeId: { type: "string" },
+        email: { type: "string" },
+        expiresInDays: { type: "number" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "send_member_slips",
+    description:
+      "Kirim slip management fee atau slip gaji (payslip) ke email asli member (per member atau semua member yang emailnya sudah asli; email dummy otomatis dilewati dan dilaporkan).",
+    inputSchema: {
+      type: "object",
+      required: ["type"],
+      properties: {
+        type: { type: "string", enum: ["management_fee", "payslip"] },
+        brandId: { type: "string" },
+        startDate: { type: "string", description: "YYYY-MM-DD (untuk management_fee)" },
+        endDate: { type: "string", description: "YYYY-MM-DD (untuk management_fee)" },
+        period: { type: "string", description: "YYYY-MM (untuk payslip)" },
+        profileId: { type: "string" },
+        memberKey: { type: "string" },
+        payslipId: { type: "string" },
+        sendAll: { type: "boolean" },
       },
       additionalProperties: false,
     },
@@ -1620,6 +1665,73 @@ export async function POST(request: NextRequest) {
           disbursementDate: typeof args.disbursementDate === "string" ? args.disbursementDate : undefined,
           paymentMethod: typeof args.paymentMethod === "string" ? args.paymentMethod : undefined,
           notes: typeof args.notes === "string" ? args.notes : undefined,
+        });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult(result) });
+      }
+
+      case "list_team_invitations": {
+        const members = await listTeamInvitationStatus(adminDb);
+        return NextResponse.json({
+          jsonrpc: "2.0",
+          id,
+          result: toolResult({
+            members,
+            summary: {
+              total: members.length,
+              realEmailCount: members.filter((m) => m.hasRealEmail).length,
+              dummyEmailCount: members.filter((m) => m.isDummyEmail).length,
+            },
+          }),
+        });
+      }
+
+      case "invite_team_member": {
+        const email = typeof args.email === "string" ? args.email.trim() : "";
+        const profileId = typeof args.profileId === "string" ? args.profileId.trim() : undefined;
+        const employeeId = typeof args.employeeId === "string" ? args.employeeId.trim() : undefined;
+        const expiresInDays =
+          args.expiresInDays !== undefined ? Number(args.expiresInDays) : 7;
+        const originUrl =
+          process.env.NEXT_PUBLIC_APP_URL?.trim() ||
+          request.nextUrl.origin ||
+          "https://vektora-finance.vercel.app";
+
+        const res = await createAndSendInvitation(adminDb, {
+          profileId,
+          employeeId,
+          email,
+          originUrl,
+          expiresInDays,
+        });
+        if (!res.ok) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult({ error: res.error }, true),
+          });
+        }
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult(res) });
+      }
+
+      case "send_member_slips": {
+        const type = args.type === "payslip" ? "payslip" : "management_fee";
+        if (type === "payslip") {
+          const result = await sendPayslipsByEmail(adminDb, {
+            payslipId: typeof args.payslipId === "string" ? args.payslipId : undefined,
+            brandId: typeof args.brandId === "string" ? args.brandId : undefined,
+            period: typeof args.period === "string" ? args.period : undefined,
+            sendAll: args.sendAll === true,
+          });
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult(result) });
+        }
+
+        const result = await sendManagementFeeSlips(adminDb, {
+          brandId: typeof args.brandId === "string" ? args.brandId : undefined,
+          startDate: typeof args.startDate === "string" ? args.startDate : undefined,
+          endDate: typeof args.endDate === "string" ? args.endDate : undefined,
+          profileId: typeof args.profileId === "string" ? args.profileId : undefined,
+          memberKey: typeof args.memberKey === "string" ? args.memberKey : undefined,
+          sendAll: args.sendAll === true,
         });
         return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult(result) });
       }

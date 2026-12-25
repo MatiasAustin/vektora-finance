@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { createAdminSupabase } from "@/lib/supabase";
 import { extractBearerOrApiKey, getMcpServerConfig } from "@/lib/mcp-server";
-import { getExternalIncomeServerConfig } from "@/lib/whereisit-server";
+import { getExternalIncomeServerConfig, saveExternalIncomeServerConfig } from "@/lib/whereisit-server";
 import {
   extractJakartaDate,
   whereIsItSyncTag,
@@ -167,6 +167,148 @@ const TOOLS = [
         syncMayar: { type: "boolean" },
         amountMode: { type: "string", enum: ["net", "paid"], description: "Default net" },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_brand",
+    description: "Tambah brand baru di Vektora Finance.",
+    inputSchema: {
+      type: "object",
+      required: ["name", "slug"],
+      properties: {
+        name: { type: "string" },
+        slug: { type: "string" },
+        segment: { type: "string" },
+        description: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "delete_transaction",
+    description: "Hapus transaksi berdasarkan ID (otomatis ditolak jika masuk periode Tutup Buku).",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: { id: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "reimburse_transaction",
+    description: "Tandai transaksi belum_reimburse menjadi sudah_dibayar (otomatis ditolak jika masuk periode Tutup Buku).",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: { id: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "reopen_book_closing",
+    description: "Buka kembali (hapus) snapshot Tutup Buku berdasarkan ID closing.",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: { id: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "set_external_income_config",
+    description: "Atur URL & X-API-Key integrasi Income Eksternal untuk suatu brand.",
+    inputSchema: {
+      type: "object",
+      required: ["brandId", "apiUrl"],
+      properties: {
+        brandId: { type: "string" },
+        apiUrl: { type: "string" },
+        apiKey: { type: "string", description: "Opsional jika hanya update URL" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_assets",
+    description: "Lihat daftar aset & investasi perusahaan/brand.",
+    inputSchema: {
+      type: "object",
+      properties: { brandId: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_asset",
+    description: "Catat aset baru.",
+    inputSchema: {
+      type: "object",
+      required: ["brandId", "name", "qty", "unitPrice"],
+      properties: {
+        brandId: { type: "string" },
+        name: { type: "string" },
+        category: { type: "string" },
+        qty: { type: "number" },
+        unitPrice: { type: "number" },
+        purchasedAt: { type: "string", description: "YYYY-MM-DD" },
+        condition: { type: "string" },
+        notes: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_liabilities",
+    description: "Lihat daftar hutang & cicilan.",
+    inputSchema: {
+      type: "object",
+      properties: { brandId: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "pay_liability",
+    description: "Catat pembayaran cicilan hutang (otomatis membuat transaksi cicilan dan mengurangi remaining_amount).",
+    inputSchema: {
+      type: "object",
+      required: ["liabilityId", "amount", "txnDate"],
+      properties: {
+        liabilityId: { type: "string" },
+        amount: { type: "number" },
+        txnDate: { type: "string", description: "YYYY-MM-DD" },
+        paymentMethod: { type: "string" },
+        notes: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_employees",
+    description: "Lihat daftar karyawan & gaji.",
+    inputSchema: {
+      type: "object",
+      properties: { brandId: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_payslips",
+    description: "Lihat daftar slip gaji.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        brandId: { type: "string" },
+        period: { type: "string", description: "YYYY-MM" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_fee_splits_and_dividends",
+    description: "Lihat konfigurasi rasio pembagian fee (fee_splits) dan catatan pencairan dividen tahunan (dividend_payouts).",
+    inputSchema: {
+      type: "object",
+      properties: { brandId: { type: "string" } },
       additionalProperties: false,
     },
   },
@@ -709,6 +851,223 @@ export async function POST(request: NextRequest) {
             skippedClosedPeriod,
             skippedPending,
             importedOrders,
+          }),
+        });
+      }
+
+      case "create_brand": {
+        const name = String(args.name || "").trim();
+        const slug = String(args.slug || "").trim().toLowerCase();
+        if (!name || !slug) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: "name dan slug wajib diisi." }, true) });
+        }
+        const { data, error } = await adminDb
+          .from("brands")
+          .insert({
+            name,
+            slug,
+            segment: typeof args.segment === "string" ? args.segment : null,
+            description: typeof args.description === "string" ? args.description : null,
+            is_active: true,
+          })
+          .select()
+          .single();
+        if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ brand: data }) });
+      }
+
+      case "delete_transaction":
+      case "reimburse_transaction": {
+        const txnId = String(args.id || "").trim();
+        if (!txnId) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: "id wajib diisi." }, true) });
+        }
+        const { data: existing, error: fErr } = await adminDb
+          .from("transactions")
+          .select("*")
+          .eq("id", txnId)
+          .single();
+        if (fErr || !existing) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: "Transaksi tidak ditemukan." }, true) });
+        }
+        const { data: closings } = await adminDb.from("book_closings").select("*").eq("brand_id", existing.brand_id);
+        const closed = findClosedPeriodForDate((closings ?? []) as BookClosingRow[], existing.brand_id, existing.txn_date);
+        if (closed) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult({ error: `Periode ${closed.period} sudah tutup buku (${closed.start_date} s.d. ${closed.cutoff_date}).` }, true),
+          });
+        }
+        if (toolName === "delete_transaction") {
+          const { error: dErr } = await adminDb.from("transactions").delete().eq("id", txnId);
+          if (dErr) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: dErr.message }, true) });
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ deletedId: txnId }) });
+        }
+        const { data: updated, error: uErr } = await adminDb
+          .from("transactions")
+          .update({ payment_status: "sudah_dibayar", reimbursed_at: new Date().toISOString() })
+          .eq("id", txnId)
+          .select()
+          .single();
+        if (uErr) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: uErr.message }, true) });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ transaction: updated }) });
+      }
+
+      case "reopen_book_closing": {
+        const closingId = String(args.id || "").trim();
+        if (!closingId) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: "id closing wajib diisi." }, true) });
+        }
+        const { error } = await adminDb.from("book_closings").delete().eq("id", closingId);
+        if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ reopenedId: closingId }) });
+      }
+
+      case "set_external_income_config": {
+        const brandId = String(args.brandId || "").trim();
+        const apiUrl = String(args.apiUrl || "").trim();
+        const apiKey = typeof args.apiKey === "string" ? args.apiKey : undefined;
+        const { data: brand } = await adminDb.from("brands").select("slug, name").eq("id", brandId).maybeSingle();
+        const result = await saveExternalIncomeServerConfig({
+          brandId,
+          brandSlug: brand?.slug ?? null,
+          brandName: brand?.name ?? null,
+          apiUrl,
+          apiKey,
+          supabaseFallback: adminDb,
+        });
+        if (!result.ok) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: result.error }, true) });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult(result.config) });
+      }
+
+      case "list_assets": {
+        const brandId = typeof args.brandId === "string" ? args.brandId.trim() : "";
+        let q = adminDb.from("assets").select("*, brands(name)").order("purchased_at", { ascending: false });
+        if (brandId) q = q.eq("brand_id", brandId);
+        const { data, error } = await q;
+        if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ assets: data ?? [] }) });
+      }
+
+      case "create_asset": {
+        const brandId = String(args.brandId || "").trim();
+        const name = String(args.name || "").trim();
+        const qty = Number(args.qty);
+        const unitPrice = Number(args.unitPrice);
+        if (!brandId || !name || !(qty > 0) || !(unitPrice >= 0)) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: "brandId, name, qty, dan unitPrice wajib valid." }, true) });
+        }
+        const { data, error } = await adminDb
+          .from("assets")
+          .insert({
+            brand_id: brandId,
+            name,
+            category: typeof args.category === "string" ? args.category : null,
+            qty,
+            unit_price: unitPrice,
+            total_price: Math.round(qty * unitPrice),
+            purchased_at: typeof args.purchasedAt === "string" ? args.purchasedAt : null,
+            condition: typeof args.condition === "string" ? args.condition : "Baik",
+            notes: typeof args.notes === "string" ? args.notes : null,
+          })
+          .select()
+          .single();
+        if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ asset: data }) });
+      }
+
+      case "list_liabilities": {
+        const brandId = typeof args.brandId === "string" ? args.brandId.trim() : "";
+        let q = adminDb.from("liabilities").select("*, brands(name)").order("creditor");
+        if (brandId) q = q.eq("brand_id", brandId);
+        const { data, error } = await q;
+        if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ liabilities: data ?? [] }) });
+      }
+
+      case "pay_liability": {
+        const liabilityId = String(args.liabilityId || "").trim();
+        const amount = Number(args.amount);
+        const txnDate = String(args.txnDate || "").trim();
+        if (!liabilityId || !(amount > 0) || !txnDate) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: "liabilityId, amount, dan txnDate wajib valid." }, true) });
+        }
+        const { data: liab, error: lErr } = await adminDb.from("liabilities").select("*").eq("id", liabilityId).single();
+        if (lErr || !liab) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: "Hutang tidak ditemukan." }, true) });
+        }
+        if (amount > Number(liab.remaining_amount)) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: `Jumlah bayar melebihi sisa hutang (${liab.remaining_amount}).` }, true) });
+        }
+        const nextRem = Math.max(0, Number(liab.remaining_amount) - amount);
+        const { data: txn, error: tErr } = await adminDb
+          .from("transactions")
+          .insert({
+            brand_id: liab.brand_id,
+            kind: "expense",
+            txn_date: txnDate,
+            description: `Bayar hutang: ${liab.creditor}`,
+            category: "Pelunasan Hutang",
+            amount,
+            payment_method: typeof args.paymentMethod === "string" ? args.paymentMethod : "Transfer",
+            payment_status: "sudah_dibayar",
+            liability_id: liabilityId,
+            notes: typeof args.notes === "string" ? args.notes : null,
+          })
+          .select()
+          .single();
+        if (tErr) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: tErr.message }, true) });
+
+        await adminDb
+          .from("liabilities")
+          .update({ remaining_amount: nextRem, status: nextRem === 0 ? "lunas" : "aktif" })
+          .eq("id", liabilityId);
+
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ transaction: txn, remainingAmount: nextRem }) });
+      }
+
+      case "list_employees": {
+        const brandId = typeof args.brandId === "string" ? args.brandId.trim() : "";
+        let q = adminDb.from("employees").select("*, brands(name)").order("name");
+        if (brandId) q = q.eq("brand_id", brandId);
+        const { data, error } = await q;
+        if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ employees: data ?? [] }) });
+      }
+
+      case "list_payslips": {
+        const brandId = typeof args.brandId === "string" ? args.brandId.trim() : "";
+        const period = typeof args.period === "string" ? args.period.trim() : "";
+        const { data, error } = await adminDb
+          .from("payslips")
+          .select("*, employees(name, role, brand_id), payroll_periods(period, brand_id)")
+          .limit(500);
+        if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
+        let rows = data ?? [];
+        if (brandId) rows = rows.filter((r: Record<string, unknown>) => (r.payroll_periods as { brand_id?: string } | null)?.brand_id === brandId);
+        if (period) rows = rows.filter((r: Record<string, unknown>) => (r.payroll_periods as { period?: string } | null)?.period === period);
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ payslips: rows }) });
+      }
+
+      case "list_fee_splits_and_dividends": {
+        const brandId = typeof args.brandId === "string" ? args.brandId.trim() : "";
+        let fq = adminDb.from("fee_splits").select("*, brands(name)").order("effective_from", { ascending: false });
+        let dq = adminDb.from("dividend_payouts").select("*, brands(name)").order("year", { ascending: false });
+        if (brandId) {
+          fq = fq.eq("brand_id", brandId);
+          dq = dq.eq("brand_id", brandId);
+        }
+        const [{ data: splits, error: fErr }, { data: dividends, error: dErr }] = await Promise.all([fq, dq]);
+        if (fErr || dErr) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: fErr?.message || dErr?.message }, true) });
+        }
+        return NextResponse.json({
+          jsonrpc: "2.0",
+          id,
+          result: toolResult({
+            feeSplits: latestFeeSplitsByBrand((splits ?? []) as FeeSplitRow[]),
+            dividendPayouts: dividends ?? [],
           }),
         });
       }

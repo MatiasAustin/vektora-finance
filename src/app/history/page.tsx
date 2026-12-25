@@ -5,7 +5,7 @@ import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import type { AuditLogRow } from "@/lib/types";
 import { formatDateID, formatIDR } from "@/lib/format";
 import { AccessDenied, Card, EmptySupabase } from "@/components/ui";
-import { canEdit, useAuth } from "@/lib/auth";
+import { useAuth } from "@/lib/auth";
 import { useBrandsChannels } from "@/lib/useData";
 
 const PAGE_SIZE = 100;
@@ -134,7 +134,7 @@ export default function HistoryPage() {
 
   if (!isSupabaseConfigured) return <EmptySupabase />;
   if (loading || authLoading) return <p className="text-blue-200/70">Memuat riwayat…</p>;
-  if (!canEdit(role))
+  if (role !== "admin" && role !== "management")
     return (
       <AccessDenied text="Halaman Riwayat hanya bisa diakses admin dan management. Komisaris, investor, dan karyawan tidak bisa melihat siapa yang mengubah data." />
     );

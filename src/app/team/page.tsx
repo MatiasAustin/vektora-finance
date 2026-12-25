@@ -78,7 +78,9 @@ export default function TeamPage() {
     }
 
     let { error } = await sb.from("profiles").insert(payload);
+    let missingAccountantCol = false;
     if (error && error.message.includes("is_accountant")) {
+      missingAccountantCol = true;
       delete payload.is_accountant;
       const retry = await sb.from("profiles").insert(payload);
       error = retry.error;
@@ -91,10 +93,14 @@ export default function TeamPage() {
           " — pastikan Auth User ID (UUID) benar dan akun sudah dibuat di Supabase Auth."
       );
     else {
-      if (form.role === "management") {
+      if (form.role === "management" && !missingAccountantCol) {
         setLocalAccountantId(idTrim, form.is_accountant);
       }
-      setMsg("Profil pengguna berhasil disimpan.");
+      setMsg(
+        missingAccountantCol
+          ? "Profil tersimpan, TETAPI status Accountant belum tersimpan di database karena kolom `is_accountant` belum ada di tabel `profiles`. Jalankan migrasi SQL di Supabase lalu tunjuk ulang Accountant."
+          : "Profil pengguna berhasil disimpan."
+      );
       setForm({
         auth_user_id: "",
         email: "",
@@ -129,18 +135,24 @@ export default function TeamPage() {
 
   async function toggleAccountant(p: Profile) {
     if (!canManageTeam(role)) return;
+    const sb = getSupabase();
+    if (!sb) return;
     const nextVal = !isAppointedAccountant(p);
+
+    const { error } = await sb.from("profiles").update({ is_accountant: nextVal }).eq("id", p.id);
+    if (error) {
+      if (error.message.includes("is_accountant")) {
+        setMsg(
+          "Gagal mengubah status Accountant: kolom `is_accountant` belum ada di tabel `profiles` Supabase. Jalankan di SQL Editor: ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS is_accountant boolean NOT NULL DEFAULT false; NOTIFY pgrst, 'reload schema';"
+        );
+      } else {
+        setMsg("Gagal mengubah status Accountant: " + error.message);
+      }
+      return;
+    }
+
     setLocalAccountantId(p.id, nextVal);
     setRows((prev) => prev.map((r) => (r.id === p.id ? { ...r, is_accountant: nextVal } : r)));
-
-    const sb = getSupabase();
-    if (sb) {
-      const { error } = await sb.from("profiles").update({ is_accountant: nextVal }).eq("id", p.id);
-      if (error && !error.message.includes("is_accountant")) {
-        setMsg("Gagal mengubah status Accountant: " + error.message);
-        return;
-      }
-    }
     setMsg(
       nextVal
         ? `${p.full_name ?? p.email} ditunjuk sebagai Accountant (berhak input/edit transaksi & rilis slip gaji).`

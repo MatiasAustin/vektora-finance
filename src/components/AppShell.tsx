@@ -10,7 +10,7 @@ import { ROLE_LABELS, useAuth } from "@/lib/auth";
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, profile, role, loading, configured, signOut } = useAuth();
+  const { user, profile, role, isAccountant, loading, configured, signOut } = useAuth();
   const visibleNav = useVisibleNav();
   const [moreOpen, setMoreOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -55,7 +55,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   {role && (
                     <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-white/20 bg-white/10 px-2.5 py-1 text-[10px] font-semibold leading-none text-blue-100 backdrop-blur-md">
                       {ROLE_LABELS[role]}
-                      {role === "management" && profile && (profile.is_accountant ? " · Accountant" : " · Read-Only")}
+                      {role === "management" && profile && (isAccountant ? " · Accountant" : " · Read-Only")}
                     </span>
                   )}
                 </div>

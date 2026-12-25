@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
   createBrowserClient,
   createServerClient as createSsrClient,
@@ -53,4 +53,24 @@ export function createServerSupabase(request: NextRequest, response: NextRespons
     }
   );
 }
+
+/**
+ * Admin / Service Role client (KHUSUS SERVER, jangan pernah dipanggil di client).
+ * Mengembalikan null bila SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY tidak diset.
+ */
+export function createAdminSupabase(): SupabaseClient | null {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const secretKey =
+    process.env.SUPABASE_SECRET_KEY ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    "";
+  if (!url || !secretKey) return null;
+  return createClient(url, secretKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+}
+
 

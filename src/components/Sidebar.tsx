@@ -16,6 +16,8 @@ export const NAV: NavItem[] = [
   { href: "/", label: "Dashboard", shortLabel: "Home", icon: "home", roles: ["admin", "management", "komisaris", "investor", "karyawan"] },
   { href: "/brands", label: "Brand & Logo", shortLabel: "Card", icon: "card", roles: ["admin", "management", "komisaris", "investor"] },
   { href: "/transactions", label: "Transaksi", shortLabel: "Transfer", icon: "transfer", roles: ["admin", "management", "komisaris", "investor"] },
+  { href: "/whereisit-income", label: "WhereIsIt Income", shortLabel: "WhereIsIt", icon: "card", roles: ["admin", "management", "komisaris", "investor"] },
+  { href: "/closings", label: "Tutup Buku", shortLabel: "Closing", icon: "history", roles: ["admin", "management", "komisaris", "investor"] },
   { href: "/invoices", label: "Auto Invoice", shortLabel: "Invoice", icon: "payslips", roles: ["admin", "management", "komisaris", "investor"] },
   { href: "/assets", label: "Aset & Investasi", shortLabel: "Aset", icon: "assets", roles: ["admin", "management", "komisaris", "investor"] },
   { href: "/liabilities", label: "Hutang & Cicilan", shortLabel: "Hutang", icon: "debt", roles: ["admin", "management", "komisaris", "investor"] },

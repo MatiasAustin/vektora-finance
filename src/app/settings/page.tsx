@@ -1,12 +1,37 @@
 "use client";
 
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { isSupabaseConfigured } from "@/lib/supabase";
 import { AccessDenied, Card, EmptySupabase } from "@/components/ui";
-import { useAuth } from "@/lib/auth";
+import { canEdit, useAuth } from "@/lib/auth";
+import {
+  WhereIsItConfigModal,
+  type SafeWhereIsItConfigClient,
+} from "@/components/WhereIsItConfigModal";
 
 export default function SettingsPage() {
-  const { role, loading: authLoading } = useAuth();
+  const { role, profile, loading: authLoading } = useAuth();
+  const editable = canEdit(role, profile);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [whereisitCfg, setWhereisitCfg] = useState<SafeWhereIsItConfigClient | null>(null);
+
+  const loadWhereIsItStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/integrations/whereisit", { cache: "no-store" });
+      if (res.ok) {
+        setWhereisitCfg((await res.json()) as SafeWhereIsItConfigClient);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authLoading && (role === "admin" || role === "management")) {
+      loadWhereIsItStatus();
+    }
+  }, [authLoading, role, loadWhereIsItStatus]);
 
   if (!isSupabaseConfigured) return <EmptySupabase />;
   if (authLoading) return <p className="text-blue-200/70">Memuat pengaturan…</p>;
@@ -17,9 +42,60 @@ export default function SettingsPage() {
       <div>
         <h2 className="text-base font-bold text-white sm:text-lg">Pengaturan Sistem &amp; Akuntansi</h2>
         <p className="text-xs text-blue-200/75">
-          Konfigurasi aturan kategori transaksi, metode pembayaran, dan struktur modul PT Vektora Teknologi Nusantara.
+          Konfigurasi aturan kategori transaksi, metode pembayaran, integrasi API, dan struktur modul PT Vektora
+          Teknologi Nusantara.
         </p>
       </div>
+
+      <Card>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-bold text-white">Integrasi API WhereIsIt Income</h3>
+              {whereisitCfg && (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                    whereisitCfg.configured
+                      ? "bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/30"
+                      : "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/30"
+                  }`}
+                >
+                  {whereisitCfg.configured
+                    ? `Terhubung${whereisitCfg.maskedApiKey ? ` · ${whereisitCfg.maskedApiKey}` : ""}`
+                    : "Belum dikonfigurasi"}
+                </span>
+              )}
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+              Atur URL endpoint dan <code className="rounded bg-white/10 px-1">X-API-Key</code> untuk menarik data
+              income eksternal WhereIsIt langsung ke database server tanpa harus mengisi environment variable Vercel.
+            </p>
+            {whereisitCfg?.apiUrl && (
+              <p className="mt-1 text-[11px] text-slate-400">
+                Endpoint aktif: <code className="text-blue-200">{whereisitCfg.apiUrl}</code>
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {editable && (
+              <button
+                type="button"
+                onClick={() => setConfigOpen(true)}
+                className="rounded-xl bg-gradient-to-r from-blue-500 to-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg shadow-blue-600/25 hover:from-blue-400 hover:to-blue-500"
+              >
+                Konfigurasi API WhereIsIt
+              </button>
+            )}
+            <Link
+              href="/whereisit-income"
+              className="rounded-xl border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-semibold text-blue-200 hover:bg-white/10"
+            >
+              Buka WhereIsIt Income ↗
+            </Link>
+          </div>
+        </div>
+      </Card>
 
       <Card>
         <h3 className="text-sm font-bold text-white">Kategori &amp; Metode Pembayaran Transaksi</h3>
@@ -57,8 +133,12 @@ export default function SettingsPage() {
           </Link>
         </div>
       </Card>
+
+      <WhereIsItConfigModal
+        open={configOpen}
+        onClose={() => setConfigOpen(false)}
+        onSaved={(cfg) => setWhereisitCfg(cfg)}
+      />
     </div>
   );
 }
-
-

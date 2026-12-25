@@ -456,3 +456,50 @@ export interface TaxRow {
   notes: string | null;
   brands?: { name: string } | null;
 }
+
+// ---------- Tutup Buku Bulanan (book_closings) ----------
+export interface BookClosingFeeSnapshot {
+  dividend_pct: number;
+  management_fee_pct: number;
+  retained_pct: number;
+  dividendBreakdown: { name: string; amount: number; pct: number }[];
+  feeBreakdown: { name: string; amount: number; pct: number }[];
+}
+
+export interface BookClosingRow {
+  id: string;
+  brand_id: string;
+  period: string; // YYYY-MM
+  cutoff_date: string; // YYYY-MM-DD
+  income: number;
+  expense: number;
+  debt_paid: number;
+  fee_paid: number;
+  belum_reimburse: number;
+  operating_profit: number;
+  net_cash: number;
+  dividend_amount: number;
+  management_fee_amount: number;
+  retained_amount: number;
+  payroll_total: number;
+  fee_split_snapshot: BookClosingFeeSnapshot | Record<string, unknown>;
+  notes: string | null;
+  closed_at: string;
+  closed_by: string | null;
+  closed_by_name: string | null;
+  brands?: { name: string } | null;
+}
+
+/** Cek apakah tanggal transaksi (YYYY-MM-DD) masuk ke periode yang sudah tutup buku. */
+export function findClosedPeriodForDate(
+  closings: BookClosingRow[],
+  brandId: string,
+  txnDate: string
+): BookClosingRow | undefined {
+  if (!brandId || !txnDate || txnDate.length < 7) return undefined;
+  const period = txnDate.slice(0, 7);
+  return closings.find(
+    (c) => c.brand_id === brandId && c.period === period && txnDate <= c.cutoff_date
+  );
+}
+

@@ -4,8 +4,8 @@ import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
-import { summarize } from "@/lib/types";
-import type { Brand, LiabilityRow, TransactionRow } from "@/lib/types";
+import { findClosedPeriodForDate, summarize } from "@/lib/types";
+import type { BookClosingRow, Brand, LiabilityRow, TransactionRow } from "@/lib/types";
 import { formatDateID, formatIDR } from "@/lib/format";
 import { AccessDenied, BrandSelect, Card, EmptySupabase, ReadOnlyNotice, StatCard } from "@/components/ui";
 import { canEdit, canManageTeam, canViewOperations, useAuth } from "@/lib/auth";
@@ -53,6 +53,7 @@ function TransactionsContent() {
   const { brands } = useBrandsChannels();
   const [rows, setRows] = useState<TransactionRow[]>([]);
   const [liabilities, setLiabilities] = useState<LiabilityRow[]>([]);
+  const [closings, setClosings] = useState<BookClosingRow[]>([]);
   const [brandId, setBrandId] = useState("all");
   const [status, setStatus] = useState("all");
   const [kind, setKind] = useState("all");
@@ -157,16 +158,18 @@ function TransactionsContent() {
       setLoading(false);
       return;
     }
-    const [t, l] = await Promise.all([
+    const [t, l, c] = await Promise.all([
       sb
         .from("transactions")
         .select("*, brands(name), liabilities(creditor)")
         .order("txn_date", { ascending: false })
         .limit(500),
       sb.from("liabilities").select("*").eq("status", "aktif").gt("remaining_amount", 0).order("creditor"),
+      sb.from("book_closings").select("*"),
     ]);
     if (t.data) setRows(t.data as TransactionRow[]);
     if (l.data) setLiabilities(l.data as LiabilityRow[]);
+    if (c.data) setClosings(c.data as BookClosingRow[]);
     setLoading(false);
   }
   useEffect(() => {
@@ -193,6 +196,16 @@ function TransactionsContent() {
     if (!editable) return;
     const sb = getSupabase();
     if (!sb) return;
+    const closed = findClosedPeriodForDate(closings, form.brand_id, form.txn_date);
+    if (closed) {
+      setMsgTone("error");
+      setMsg(
+        `Periode ${closed.period} untuk brand ini sudah tutup buku (cut-off ${formatDateID(
+          closed.cutoff_date
+        )}). Gunakan tanggal di periode berjalan atau buka kembali tutup buku di halaman Tutup Buku.`
+      );
+      return;
+    }
     const amount = Number(form.amount);
     const payingDebt = mode === "debt" || (form.kind === "expense" && form.pay_debt);
     if (payingDebt && !form.liability_id) {
@@ -348,6 +361,18 @@ function TransactionsContent() {
     if (!editing || !editable) return;
     const sb = getSupabase();
     if (!sb) return;
+    const closedOld = findClosedPeriodForDate(closings, editing.brand_id, editing.txn_date);
+    const closedNew = findClosedPeriodForDate(closings, editForm.brand_id, editForm.txn_date);
+    const closed = closedOld || closedNew;
+    if (closed) {
+      setMsgTone("error");
+      setMsg(
+        `Periode ${closed.period} sudah tutup buku (cut-off ${formatDateID(
+          closed.cutoff_date
+        )}). Transaksi tidak dapat diubah.`
+      );
+      return;
+    }
     const amount = Number(editForm.amount);
     if (!editForm.description.trim()) {
       setMsgTone("error");
@@ -464,6 +489,16 @@ function TransactionsContent() {
     if (!canDelete) return;
     const sb = getSupabase();
     if (!sb) return;
+    const closed = findClosedPeriodForDate(closings, t.brand_id, t.txn_date);
+    if (closed) {
+      setMsgTone("error");
+      setMsg(
+        `Periode ${closed.period} sudah tutup buku (cut-off ${formatDateID(
+          closed.cutoff_date
+        )}). Transaksi tidak dapat dihapus.`
+      );
+      return;
+    }
     const ok = window.confirm(
       `Hapus transaksi ini?\n\n${t.description}\n${t.kind === "income" ? "+" : "−"}${formatIDR(
         t.amount
@@ -511,6 +546,16 @@ function TransactionsContent() {
     if (!editable) return;
     const sb = getSupabase();
     if (!sb) return;
+    const closed = findClosedPeriodForDate(closings, t.brand_id, t.txn_date);
+    if (closed) {
+      setMsgTone("error");
+      setMsg(
+        `Periode ${closed.period} sudah tutup buku (cut-off ${formatDateID(
+          closed.cutoff_date
+        )}). Status reimburse tidak dapat diubah.`
+      );
+      return;
+    }
     const next = t.payment_status === "belum_reimburse" ? "sudah_dibayar" : "belum_reimburse";
     const { error } = await sb
       .from("transactions")
@@ -558,7 +603,15 @@ function TransactionsContent() {
             Pemasukan, pengeluaran operasional, reimburse, dan cicilan hutang.
           </p>
         </div>
-        <BrandSelect brands={brands} value={brandId} onChange={setBrandId} />
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/whereisit-income"
+            className="rounded-2xl border border-blue-400/30 bg-blue-500/15 px-3 py-1.5 text-[11px] font-semibold text-blue-200 transition hover:bg-blue-500/25"
+          >
+            WhereIsIt Income ↗
+          </Link>
+          <BrandSelect brands={brands} value={brandId} onChange={setBrandId} />
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

@@ -1,0 +1,527 @@
+import crypto from "crypto";
+import { NextResponse, type NextRequest } from "next/server";
+import { createAdminSupabase } from "@/lib/supabase";
+import { extractBearerOrApiKey, getMcpServerConfig } from "@/lib/mcp-server";
+import {
+  computeFeeSplit,
+  findClosedPeriodForDate,
+  latestFeeSplitsByBrand,
+  summarize,
+  type BookClosingRow,
+  type FeeSplitRow,
+  type TransactionRow,
+} from "@/lib/types";
+
+export const dynamic = "force-dynamic";
+
+const MCP_PROTOCOL_VERSION = "2024-11-05";
+
+const TOOLS = [
+  {
+    name: "list_brands",
+    description: "Daftar semua brand aktif di Vektora Finance (WhereIsIt, Moonimo, dll).",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "get_financial_summary",
+    description:
+      "Hitung ringkasan arus kas & laba (Income, OPEX, Cicilan Hutang, Fee Dibayar, Laba Operasional, Kas Bersih, dan estimasi Pembagian Fee/Dividen) untuk brand dan rentang tanggal tertentu.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        brandId: { type: "string", description: "UUID brand (opsional, kosongkan untuk semua brand)" },
+        startDate: { type: "string", description: "Tanggal awal YYYY-MM-DD (opsional)" },
+        endDate: { type: "string", description: "Tanggal akhir YYYY-MM-DD (opsional)" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_transactions",
+    description:
+      "Cari dan lihat daftar transaksi di Vektora Finance (income, expense, reimburse, hutang, management fee, dividen).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        brandId: { type: "string", description: "UUID brand (opsional)" },
+        kind: { type: "string", enum: ["income", "expense"], description: "Jenis transaksi (opsional)" },
+        category: { type: "string", description: "Filter kategori (opsional)" },
+        paymentStatus: { type: "string", enum: ["sudah_dibayar", "belum_reimburse"] },
+        startDate: { type: "string", description: "YYYY-MM-DD" },
+        endDate: { type: "string", description: "YYYY-MM-DD" },
+        search: { type: "string", description: "Kata kunci di deskripsi/ref/notes" },
+        limit: { type: "number", description: "Maksimal baris (default 50, max 500)" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_transaction",
+    description:
+      "Catat transaksi baru (income atau expense). Otomatis ditolak jika tanggal masuk periode yang sudah Tutup Buku.",
+    inputSchema: {
+      type: "object",
+      required: ["brandId", "kind", "txnDate", "description", "amount"],
+      properties: {
+        brandId: { type: "string" },
+        kind: { type: "string", enum: ["income", "expense"] },
+        txnDate: { type: "string", description: "YYYY-MM-DD" },
+        description: { type: "string" },
+        amount: { type: "number" },
+        category: { type: "string", description: "Mis. Penjualan, Operasional, Management Fee, Dividen" },
+        paymentMethod: { type: "string", description: "Mis. Transfer, QRIS, Tunai" },
+        paymentStatus: { type: "string", enum: ["sudah_dibayar", "belum_reimburse"] },
+        ref: { type: "string" },
+        notes: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "update_transaction",
+    description:
+      "Ubah transaksi yang ada (mis. memindahkan kategori transfer Management Fee / Dividen dari Operasional). Ditolak jika masuk periode Tutup Buku.",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "string", description: "UUID transaksi" },
+        category: { type: "string" },
+        description: { type: "string" },
+        amount: { type: "number" },
+        txnDate: { type: "string", description: "YYYY-MM-DD" },
+        paymentMethod: { type: "string" },
+        paymentStatus: { type: "string", enum: ["sudah_dibayar", "belum_reimburse"] },
+        notes: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_book_closings",
+    description: "Lihat arsip periode Tutup Buku beserta snapshot angka yang sudah dikunci.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        brandId: { type: "string", description: "UUID brand (opsional)" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_book_closing",
+    description:
+      "Kunci dan buat snapshot Tutup Buku untuk rentang tanggal fleksibel (startDate s.d. cutoffDate) pada suatu brand.",
+    inputSchema: {
+      type: "object",
+      required: ["brandId", "startDate", "cutoffDate"],
+      properties: {
+        brandId: { type: "string" },
+        startDate: { type: "string", description: "YYYY-MM-DD" },
+        cutoffDate: { type: "string", description: "YYYY-MM-DD" },
+        periodLabel: { type: "string", description: "Label periode, mis. Tutup Buku Okt-Des 2026" },
+        notes: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function jsonRpcError(id: unknown, code: number, message: string, httpStatus = 200) {
+  return NextResponse.json(
+    { jsonrpc: "2.0", id: id ?? null, error: { code, message } },
+    { status: httpStatus, headers: { "Cache-Control": "no-store" } }
+  );
+}
+
+function toolResult(data: unknown, isError = false) {
+  return {
+    content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+    ...(isError ? { isError: true } : {}),
+  };
+}
+
+export async function GET() {
+  return NextResponse.json(
+    {
+      name: "vektora-finance-mcp",
+      version: "1.0.0",
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      transport: "streamable-http",
+      status: "ok",
+    },
+    { status: 200, headers: { "Cache-Control": "no-store" } }
+  );
+}
+
+export async function POST(request: NextRequest) {
+  const adminDb = createAdminSupabase();
+  if (!adminDb) {
+    return jsonRpcError(
+      null,
+      -32000,
+      "SUPABASE_SECRET_KEY belum diset di environment server. MCP endpoint membutuhkan SUPABASE_SECRET_KEY.",
+      503
+    );
+  }
+
+  const cfg = await getMcpServerConfig(adminDb);
+  if (!cfg.enabled) {
+    return jsonRpcError(null, -32001, "MCP Server sedang dinonaktifkan oleh Admin.", 403);
+  }
+  if (!cfg.apiKey) {
+    return jsonRpcError(
+      null,
+      -32001,
+      "Token MCP Server belum dibuat. Buka Pengaturan -> MCP Server di Vektora Finance untuk generate token.",
+      401
+    );
+  }
+
+  const presented = extractBearerOrApiKey(request);
+  if (!presented || !constantTimeEqual(presented, cfg.apiKey)) {
+    return jsonRpcError(null, -32001, "Unauthorized: Token MCP tidak valid.", 401);
+  }
+
+  let body: { jsonrpc?: string; id?: unknown; method?: string; params?: Record<string, unknown> };
+  try {
+    body = await request.json();
+  } catch {
+    return jsonRpcError(null, -32700, "Parse error: Body bukan JSON valid.", 400);
+  }
+
+  const { id, method, params } = body;
+
+  if (method === "notifications/initialized") {
+    return NextResponse.json({ jsonrpc: "2.0", result: {} }, { status: 202 });
+  }
+
+  if (method === "ping") {
+    return NextResponse.json({ jsonrpc: "2.0", id: id ?? null, result: {} });
+  }
+
+  if (method === "initialize") {
+    return NextResponse.json({
+      jsonrpc: "2.0",
+      id: id ?? null,
+      result: {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: { tools: {} },
+        serverInfo: { name: "vektora-finance-mcp", version: "1.0.0" },
+      },
+    });
+  }
+
+  if (method === "tools/list") {
+    return NextResponse.json({
+      jsonrpc: "2.0",
+      id: id ?? null,
+      result: { tools: TOOLS },
+    });
+  }
+
+  if (method !== "tools/call") {
+    return jsonRpcError(id, -32601, `Method tidak didukung: ${String(method)}`);
+  }
+
+  const toolName = typeof params?.name === "string" ? params.name : "";
+  const args = (params?.arguments && typeof params.arguments === "object"
+    ? params.arguments
+    : {}) as Record<string, unknown>;
+
+  try {
+    switch (toolName) {
+      case "list_brands": {
+        const { data, error } = await adminDb
+          .from("brands")
+          .select("id, name, slug, segment, is_active")
+          .order("name");
+        if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ brands: data ?? [] }) });
+      }
+
+      case "get_financial_summary": {
+        const brandId = typeof args.brandId === "string" ? args.brandId.trim() : "";
+        const startDate = typeof args.startDate === "string" ? args.startDate.trim() : "";
+        const endDate = typeof args.endDate === "string" ? args.endDate.trim() : "";
+
+        let q = adminDb.from("transactions").select("*").limit(5000);
+        if (brandId) q = q.eq("brand_id", brandId);
+        if (startDate) q = q.gte("txn_date", startDate);
+        if (endDate) q = q.lte("txn_date", endDate);
+
+        const [{ data: txns, error: tErr }, { data: splits }] = await Promise.all([
+          q,
+          adminDb.from("fee_splits").select("*, brands(name)").order("effective_from", { ascending: false }),
+        ]);
+
+        if (tErr) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: tErr.message }, true) });
+
+        const rows = (txns ?? []) as TransactionRow[];
+        const summary = summarize(rows);
+        const latestSplits = latestFeeSplitsByBrand((splits ?? []) as FeeSplitRow[]);
+        const split = brandId ? latestSplits.find((s) => s.brand_id === brandId) : undefined;
+        const feeSplit = split ? computeFeeSplit(summary.operatingProfit, split) : null;
+
+        return NextResponse.json({
+          jsonrpc: "2.0",
+          id,
+          result: toolResult({
+            transactionCount: rows.length,
+            filter: { brandId: brandId || "all", startDate: startDate || null, endDate: endDate || null },
+            summary,
+            feeSplit,
+          }),
+        });
+      }
+
+      case "list_transactions": {
+        const brandId = typeof args.brandId === "string" ? args.brandId.trim() : "";
+        const kind = typeof args.kind === "string" ? args.kind.trim() : "";
+        const category = typeof args.category === "string" ? args.category.trim() : "";
+        const paymentStatus = typeof args.paymentStatus === "string" ? args.paymentStatus.trim() : "";
+        const startDate = typeof args.startDate === "string" ? args.startDate.trim() : "";
+        const endDate = typeof args.endDate === "string" ? args.endDate.trim() : "";
+        const search = typeof args.search === "string" ? args.search.trim().toLowerCase() : "";
+        const limit = Math.min(Math.max(Number(args.limit) || 50, 1), 500);
+
+        let q = adminDb
+          .from("transactions")
+          .select("id, brand_id, kind, txn_date, description, category, amount, payment_method, ref, notes, payment_status, liability_id, brands(name)")
+          .order("txn_date", { ascending: false })
+          .limit(limit);
+
+        if (brandId) q = q.eq("brand_id", brandId);
+        if (kind) q = q.eq("kind", kind);
+        if (category) q = q.eq("category", category);
+        if (paymentStatus) q = q.eq("payment_status", paymentStatus);
+        if (startDate) q = q.gte("txn_date", startDate);
+        if (endDate) q = q.lte("txn_date", endDate);
+
+        const { data, error } = await q;
+        if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
+
+        let rows = (data ?? []) as unknown as TransactionRow[];
+        if (search) {
+          rows = rows.filter(
+            (r) =>
+              r.description?.toLowerCase().includes(search) ||
+              r.ref?.toLowerCase().includes(search) ||
+              r.notes?.toLowerCase().includes(search) ||
+              r.category?.toLowerCase().includes(search)
+          );
+        }
+
+        return NextResponse.json({
+          jsonrpc: "2.0",
+          id,
+          result: toolResult({ count: rows.length, transactions: rows }),
+        });
+      }
+
+      case "create_transaction": {
+        const brandId = String(args.brandId || "").trim();
+        const kind = String(args.kind || "").trim() as "income" | "expense";
+        const txnDate = String(args.txnDate || "").trim();
+        const description = String(args.description || "").trim();
+        const amount = Number(args.amount);
+
+        if (!brandId || !txnDate || !description || !(amount >= 0)) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult({ error: "brandId, kind, txnDate, description, dan amount wajib valid." }, true),
+          });
+        }
+
+        const { data: closings } = await adminDb
+          .from("book_closings")
+          .select("*")
+          .eq("brand_id", brandId);
+        const closed = findClosedPeriodForDate((closings ?? []) as BookClosingRow[], brandId, txnDate);
+        if (closed) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult(
+              { error: `Periode ${closed.period} sudah tutup buku (${closed.start_date} s.d. ${closed.cutoff_date}).` },
+              true
+            ),
+          });
+        }
+
+        const { data: inserted, error } = await adminDb
+          .from("transactions")
+          .insert({
+            brand_id: brandId,
+            kind,
+            txn_date: txnDate,
+            description,
+            amount,
+            category: typeof args.category === "string" ? args.category : kind === "income" ? "Penjualan" : "Operasional",
+            payment_method: typeof args.paymentMethod === "string" ? args.paymentMethod : "Transfer",
+            payment_status: typeof args.paymentStatus === "string" ? args.paymentStatus : "sudah_dibayar",
+            ref: typeof args.ref === "string" ? args.ref : null,
+            notes: typeof args.notes === "string" ? args.notes : null,
+          })
+          .select()
+          .single();
+
+        if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ transaction: inserted }) });
+      }
+
+      case "update_transaction": {
+        const txnId = String(args.id || "").trim();
+        if (!txnId) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: "id transaksi wajib diisi." }, true) });
+        }
+
+        const { data: existing, error: fErr } = await adminDb
+          .from("transactions")
+          .select("*")
+          .eq("id", txnId)
+          .single();
+        if (fErr || !existing) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: "Transaksi tidak ditemukan." }, true) });
+        }
+
+        const nextDate = typeof args.txnDate === "string" ? args.txnDate.trim() : existing.txn_date;
+        const { data: closings } = await adminDb
+          .from("book_closings")
+          .select("*")
+          .eq("brand_id", existing.brand_id);
+        const closedOld = findClosedPeriodForDate((closings ?? []) as BookClosingRow[], existing.brand_id, existing.txn_date);
+        const closedNew = findClosedPeriodForDate((closings ?? []) as BookClosingRow[], existing.brand_id, nextDate);
+        const closed = closedOld || closedNew;
+        if (closed) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult(
+              { error: `Periode ${closed.period} sudah tutup buku (${closed.start_date} s.d. ${closed.cutoff_date}).` },
+              true
+            ),
+          });
+        }
+
+        const patch: Record<string, unknown> = {};
+        if (typeof args.category === "string") patch.category = args.category;
+        if (typeof args.description === "string") patch.description = args.description;
+        if (typeof args.amount === "number") patch.amount = args.amount;
+        if (typeof args.txnDate === "string") patch.txn_date = args.txnDate;
+        if (typeof args.paymentMethod === "string") patch.payment_method = args.paymentMethod;
+        if (typeof args.paymentStatus === "string") patch.payment_status = args.paymentStatus;
+        if (typeof args.notes === "string") patch.notes = args.notes;
+
+        const { data: updated, error: uErr } = await adminDb
+          .from("transactions")
+          .update(patch)
+          .eq("id", txnId)
+          .select()
+          .single();
+
+        if (uErr) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: uErr.message }, true) });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ transaction: updated }) });
+      }
+
+      case "list_book_closings": {
+        const brandId = typeof args.brandId === "string" ? args.brandId.trim() : "";
+        let q = adminDb
+          .from("book_closings")
+          .select("*, brands(name)")
+          .order("cutoff_date", { ascending: false });
+        if (brandId) q = q.eq("brand_id", brandId);
+        const { data, error } = await q;
+        if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ bookClosings: data ?? [] }) });
+      }
+
+      case "create_book_closing": {
+        const brandId = String(args.brandId || "").trim();
+        const startDate = String(args.startDate || "").trim();
+        const cutoffDate = String(args.cutoffDate || "").trim();
+        const periodLabel =
+          typeof args.periodLabel === "string" && args.periodLabel.trim()
+            ? args.periodLabel.trim()
+            : `${startDate} – ${cutoffDate}`;
+
+        if (!brandId || !startDate || !cutoffDate || startDate > cutoffDate) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult({ error: "brandId, startDate, dan cutoffDate wajib valid (startDate <= cutoffDate)." }, true),
+          });
+        }
+
+        const [{ data: txns }, { data: splits }] = await Promise.all([
+          adminDb
+            .from("transactions")
+            .select("*")
+            .eq("brand_id", brandId)
+            .gte("txn_date", startDate)
+            .lte("txn_date", cutoffDate)
+            .limit(5000),
+          adminDb
+            .from("fee_splits")
+            .select("*")
+            .eq("brand_id", brandId)
+            .order("effective_from", { ascending: false }),
+        ]);
+
+        const sum = summarize((txns ?? []) as TransactionRow[]);
+        const split = latestFeeSplitsByBrand((splits ?? []) as FeeSplitRow[])[0];
+        const fee = split ? computeFeeSplit(sum.operatingProfit, split) : null;
+
+        const { data: inserted, error } = await adminDb
+          .from("book_closings")
+          .insert({
+            brand_id: brandId,
+            period: periodLabel,
+            start_date: startDate,
+            cutoff_date: cutoffDate,
+            income: sum.income,
+            expense: sum.expense,
+            debt_paid: sum.debtPaid,
+            fee_paid: sum.feePaid,
+            belum_reimburse: sum.belumReimburse,
+            operating_profit: sum.operatingProfit,
+            net_cash: sum.net,
+            dividend_amount: fee?.dividend ?? 0,
+            management_fee_amount: fee?.managementFee ?? 0,
+            retained_amount: fee?.retained ?? sum.operatingProfit,
+            payroll_total: 0,
+            fee_split_snapshot: split && fee
+              ? {
+                  dividend_pct: split.dividend_pct,
+                  management_fee_pct: split.management_fee_pct,
+                  retained_pct: split.retained_pct,
+                  dividendBreakdown: fee.dividendBreakdown.map((d) => ({ name: d.name, amount: d.amount, pct: d.pct })),
+                  feeBreakdown: fee.feeBreakdown.map((m) => ({ name: m.name, amount: m.amount, pct: m.pct })),
+                }
+              : {},
+            notes: typeof args.notes === "string" ? args.notes : "Ditutup via MCP",
+            closed_by_name: "MCP Client",
+          })
+          .select()
+          .single();
+
+        if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ bookClosing: inserted }) });
+      }
+
+      default:
+        return jsonRpcError(id, -32601, `Tool tidak dikenal: ${toolName}`);
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Terjadi kesalahan internal MCP.";
+    return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: message }, true) });
+  }
+}

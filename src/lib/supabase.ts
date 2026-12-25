@@ -54,6 +54,24 @@ export function createServerSupabase(request: NextRequest, response: NextRespons
   );
 }
 
+/** Client untuk App Router API Route Handler (tanpa NextResponse.next()). */
+export function createRouteHandlerSupabase(request: NextRequest) {
+  return createSsrClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL as string,
+    supabasePublishableKey,
+    {
+      cookies: {
+        getAll() {
+          return request.cookies.getAll();
+        },
+        setAll() {
+          // Route handler hanya membaca sesi cookie
+        },
+      },
+    }
+  );
+}
+
 /**
  * Admin / Service Role client (KHUSUS SERVER, jangan pernah dipanggil di client).
  * Mengembalikan null bila SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY tidak diset.

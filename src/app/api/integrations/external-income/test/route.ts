@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { createServerSupabase, isSupabaseConfigured } from "@/lib/supabase";
+import { createRouteHandlerSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import { getExternalIncomeServerConfig } from "@/lib/whereisit-server";
 
 export const dynamic = "force-dynamic";
@@ -7,8 +7,7 @@ export const dynamic = "force-dynamic";
 export async function POST(request: NextRequest) {
   let supabase = null;
   if (isSupabaseConfigured) {
-    const dummyResponse = NextResponse.next();
-    supabase = createServerSupabase(request, dummyResponse);
+    supabase = createRouteHandlerSupabase(request);
     const {
       data: { user },
     } = await supabase.auth.getUser();

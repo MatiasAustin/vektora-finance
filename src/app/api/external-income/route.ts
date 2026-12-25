@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { createServerSupabase, isSupabaseConfigured } from "@/lib/supabase";
+import { createRouteHandlerSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import type { WhereIsItIncomeResponse, WhereIsItSource, WhereIsItStatus } from "@/lib/whereisit";
 import { getExternalIncomeServerConfig } from "@/lib/whereisit-server";
 
@@ -13,8 +13,7 @@ export async function GET(request: NextRequest) {
   let supabase = null;
 
   if (isSupabaseConfigured) {
-    const dummyResponse = NextResponse.next();
-    supabase = createServerSupabase(request, dummyResponse);
+    supabase = createRouteHandlerSupabase(request);
     const {
       data: { user },
     } = await supabase.auth.getUser();

@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { createServerSupabase, isSupabaseConfigured } from "@/lib/supabase";
+import { createRouteHandlerSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import {
   getExternalIncomeServerConfig,
   saveExternalIncomeServerConfig,
@@ -13,8 +13,7 @@ async function authorizeRequest(request: NextRequest, requireWrite: boolean) {
     return { ok: true as const, userId: null as string | null, supabase: null };
   }
 
-  const dummyResponse = NextResponse.next();
-  const supabase = createServerSupabase(request, dummyResponse);
+  const supabase = createRouteHandlerSupabase(request);
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -68,7 +67,7 @@ async function authorizeRequest(request: NextRequest, requireWrite: boolean) {
 }
 
 async function resolveBrandMeta(
-  supabase: ReturnType<typeof createServerSupabase> | null,
+  supabase: ReturnType<typeof createRouteHandlerSupabase> | null,
   brandId: string
 ): Promise<{ slug: string | null; name: string | null }> {
   if (!supabase || !brandId) return { slug: null, name: null };

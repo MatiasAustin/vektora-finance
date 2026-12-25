@@ -157,9 +157,15 @@ export default function ExternalIncomePage() {
         `/api/integrations/external-income?brandId=${encodeURIComponent(brandId)}`,
         { cache: "no-store" }
       );
+      const json = await res.json();
       if (res.ok) {
-        const cfg = (await res.json()) as SafeWhereIsItConfigClient;
+        const cfg = json as SafeWhereIsItConfigClient;
         setIntegrationStatus(cfg);
+        if (cfg.dbError) {
+          setError(`Gagal membaca konfigurasi dari database: ${cfg.dbError}`);
+        }
+      } else {
+        setError(json?.error || `Gagal memeriksa status integrasi (HTTP ${res.status})`);
       }
     } catch {
       // ignore

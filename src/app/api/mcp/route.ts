@@ -2,6 +2,12 @@ import crypto from "crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { createAdminSupabase } from "@/lib/supabase";
 import { extractBearerOrApiKey, getMcpServerConfig } from "@/lib/mcp-server";
+import { getExternalIncomeServerConfig } from "@/lib/whereisit-server";
+import {
+  extractJakartaDate,
+  whereIsItSyncTag,
+  type WhereIsItIncomeResponse,
+} from "@/lib/whereisit";
 import {
   computeFeeSplit,
   findClosedPeriodForDate,
@@ -122,6 +128,44 @@ const TOOLS = [
         cutoffDate: { type: "string", description: "YYYY-MM-DD" },
         periodLabel: { type: "string", description: "Label periode, mis. Tutup Buku Okt-Des 2026" },
         notes: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "fetch_external_income",
+    description:
+      "Tarik data income eksternal langsung dari API brand (mis. WhereIsIt) tanpa menyimpannya ke pembukuan.",
+    inputSchema: {
+      type: "object",
+      required: ["brandId"],
+      properties: {
+        brandId: { type: "string" },
+        startDate: { type: "string", description: "YYYY-MM-DD (opsional)" },
+        endDate: { type: "string", description: "YYYY-MM-DD (opsional)" },
+        source: { type: "string", enum: ["all", "store", "strava"] },
+        status: { type: "string", enum: ["paid", "pending", "all"] },
+        syncMayar: { type: "boolean", description: "Sync status pending Mayar sebelum tarik data" },
+        limit: { type: "number", description: "Default 200, max 1000" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sync_external_income",
+    description:
+      "Tarik data income eksternal dari API brand dan impor transaksi berstatus bayar ke tabel transactions Vektora Finance (dengan deduplikasi & proteksi Tutup Buku).",
+    inputSchema: {
+      type: "object",
+      required: ["brandId"],
+      properties: {
+        brandId: { type: "string" },
+        startDate: { type: "string", description: "YYYY-MM-DD (opsional)" },
+        endDate: { type: "string", description: "YYYY-MM-DD (opsional)" },
+        source: { type: "string", enum: ["all", "store", "strava"] },
+        status: { type: "string", enum: ["paid", "pending", "all"] },
+        syncMayar: { type: "boolean" },
+        amountMode: { type: "string", enum: ["net", "paid"], description: "Default net" },
       },
       additionalProperties: false,
     },
@@ -518,6 +562,155 @@ export async function POST(request: NextRequest) {
 
         if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
         return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ bookClosing: inserted }) });
+      }
+
+      case "fetch_external_income":
+      case "sync_external_income": {
+        const brandId = String(args.brandId || "").trim();
+        if (!brandId) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: "brandId wajib diisi." }, true) });
+        }
+
+        const { data: brand } = await adminDb
+          .from("brands")
+          .select("id, name, slug")
+          .eq("id", brandId)
+          .maybeSingle();
+        if (!brand) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: "Brand tidak ditemukan." }, true) });
+        }
+
+        const cfg = await getExternalIncomeServerConfig({
+          brandId,
+          brandSlug: brand.slug,
+          brandName: brand.name,
+          supabaseFallback: adminDb,
+        });
+        if (!cfg.apiUrl || !cfg.apiKey) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult({ error: `API Income Eksternal untuk ${brand.name} belum dikonfigurasi.` }, true),
+          });
+        }
+
+        const url = new URL(cfg.apiUrl);
+        if (typeof args.startDate === "string" && args.startDate.trim()) {
+          url.searchParams.set("startDate", args.startDate.trim());
+        }
+        if (typeof args.endDate === "string" && args.endDate.trim()) {
+          url.searchParams.set("endDate", args.endDate.trim());
+        }
+        url.searchParams.set("source", typeof args.source === "string" ? args.source : "all");
+        url.searchParams.set("status", typeof args.status === "string" ? args.status : "paid");
+        const limit = Math.min(Math.max(Number(args.limit) || 200, 1), 1000);
+        url.searchParams.set("limit", String(limit));
+        if (args.syncMayar === true) url.searchParams.set("syncMayar", "true");
+
+        const extRes = await fetch(url.toString(), {
+          method: "GET",
+          headers: { "X-API-Key": cfg.apiKey, Accept: "application/json" },
+          cache: "no-store",
+        });
+        const extJson = (await extRes.json().catch(() => null)) as WhereIsItIncomeResponse | { error?: string } | null;
+        if (!extRes.ok || !extJson || !("transactions" in extJson)) {
+          const msg =
+            extJson && "error" in extJson && extJson.error
+              ? extJson.error
+              : `Upstream API merespons HTTP ${extRes.status}`;
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: msg }, true) });
+        }
+
+        if (toolName === "fetch_external_income") {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult(extJson) });
+        }
+
+        // sync_external_income: impor ke tabel transactions dengan deduplikasi & proteksi Tutup Buku
+        const amountMode = args.amountMode === "paid" ? "paid" : "net";
+        const [{ data: existingTxns }, { data: closings }] = await Promise.all([
+          adminDb.from("transactions").select("ref, notes").eq("brand_id", brandId).eq("kind", "income").limit(5000),
+          adminDb.from("book_closings").select("*").eq("brand_id", brandId),
+        ]);
+
+        const seen = new Set<string>();
+        for (const row of (existingTxns ?? []) as { ref: string | null; notes: string | null }[]) {
+          if (row.ref) seen.add(`ref:${row.ref}`);
+          const m = row.notes?.match(/whereisit_id:([^\s|]+)/);
+          if (m?.[1]) seen.add(whereIsItSyncTag(m[1]));
+        }
+
+        const toInsert: Record<string, unknown>[] = [];
+        let skippedAlreadyImported = 0;
+        let skippedClosedPeriod = 0;
+        let skippedPending = 0;
+        const importedOrders: string[] = [];
+
+        for (const tx of extJson.transactions) {
+          if (tx.paymentStatus?.toUpperCase() === "PENDING" || (tx.netAmount <= 0 && tx.paidAmount <= 0)) {
+            skippedPending++;
+            continue;
+          }
+          if (seen.has(whereIsItSyncTag(tx.id)) || (tx.orderNumber && seen.has(`ref:${tx.orderNumber}`))) {
+            skippedAlreadyImported++;
+            continue;
+          }
+          const txnDate = extractJakartaDate(tx.paidAt || tx.date);
+          if (findClosedPeriodForDate((closings ?? []) as BookClosingRow[], brandId, txnDate)) {
+            skippedClosedPeriod++;
+            continue;
+          }
+
+          const amount = Math.max(0, Math.round(amountMode === "paid" ? tx.paidAmount : tx.netAmount));
+          const sourceLabel = tx.source === "strava" ? "Strava" : tx.source === "store" ? "Store" : tx.source;
+          const customerPart = tx.customerName ? ` (${tx.customerName})` : "";
+          toInsert.push({
+            brand_id: brandId,
+            channel_id: null,
+            kind: "income",
+            txn_date: txnDate,
+            description: `[${brand.name} ${sourceLabel}] ${tx.orderNumber}${customerPart} — ${tx.description}`,
+            category: tx.source === "strava" ? "Strava / Event" : "Penjualan",
+            amount,
+            payment_method: tx.paymentMethod || tx.paymentGateway || "Mayar",
+            ref: tx.orderNumber || tx.id,
+            notes: [
+              whereIsItSyncTag(tx.id),
+              `source:${tx.source}`,
+              `paid:${tx.paidAmount}`,
+              `fee:${tx.gatewayFee}`,
+              `net:${tx.netAmount}`,
+              tx.channel ? `channel:${tx.channel}` : null,
+              tx.paymentStatus ? `status:${tx.paymentStatus}` : null,
+            ]
+              .filter(Boolean)
+              .join(" | "),
+            payment_status: "sudah_dibayar",
+            reimbursed_at: null,
+            liability_id: null,
+          });
+          importedOrders.push(tx.orderNumber);
+        }
+
+        if (toInsert.length > 0) {
+          const { error: insErr } = await adminDb.from("transactions").insert(toInsert);
+          if (insErr) {
+            return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: insErr.message }, true) });
+          }
+        }
+
+        return NextResponse.json({
+          jsonrpc: "2.0",
+          id,
+          result: toolResult({
+            brand: brand.name,
+            totalFetched: extJson.transactions.length,
+            importedCount: toInsert.length,
+            skippedAlreadyImported,
+            skippedClosedPeriod,
+            skippedPending,
+            importedOrders,
+          }),
+        });
       }
 
       default:

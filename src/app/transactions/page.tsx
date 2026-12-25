@@ -7,6 +7,7 @@ import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import { findClosedPeriodForDate, summarize } from "@/lib/types";
 import type { BookClosingRow, Brand, LiabilityRow, TransactionRow } from "@/lib/types";
 import { formatDateID, formatIDR } from "@/lib/format";
+import type { BrandEnvelopeBalance } from "@/lib/envelopes";
 import { AccessDenied, BrandSelect, Card, EmptySupabase, ReadOnlyNotice, StatCard } from "@/components/ui";
 import { canEdit, canManageTeam, canViewOperations, useAuth } from "@/lib/auth";
 import { useBrandsChannels } from "@/lib/useData";
@@ -71,6 +72,7 @@ function TransactionsContent() {
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState("");
   const [msgTone, setMsgTone] = useState<"info" | "error">("info");
+  const [brandEnvelope, setBrandEnvelope] = useState<BrandEnvelopeBalance | null>(null);
 
   const [mode, setMode] = useState<FormMode>("expense");
   const [form, setForm] = useState({
@@ -190,6 +192,16 @@ function TransactionsContent() {
     if (brands.length && !form.brand_id) setForm((f) => ({ ...f, brand_id: brands[0].id }));
   }, [brands, form.brand_id]);
 
+  useEffect(() => {
+    if (!form.brand_id) return;
+    fetch(`/api/envelopes?brandId=${encodeURIComponent(form.brand_id)}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : { envelopesByBrand: [] }))
+      .then((d: { envelopesByBrand?: BrandEnvelopeBalance[] }) => {
+        setBrandEnvelope(d.envelopesByBrand?.[0] ?? null);
+      })
+      .catch(() => setBrandEnvelope(null));
+  }, [form.brand_id, rows.length]);
+
   const periodRows = useMemo(
     () => filterTransactionsByPeriod(rows, periodFilter, closings, brandId),
     [rows, periodFilter, closings, brandId]
@@ -255,6 +267,27 @@ function TransactionsContent() {
 
     const effectiveKind = mode === "income" ? "income" : "expense";
     const effectiveStatus = effectiveKind === "income" || payingDebt ? "sudah_dibayar" : form.payment_status;
+
+    if (
+      effectiveKind === "expense" &&
+      effectiveStatus === "sudah_dibayar" &&
+      brandEnvelope &&
+      amount > 0
+    ) {
+      const projectedOp = brandEnvelope.envelopes.operatingCash - amount;
+      if (projectedOp < 0) {
+        const breach = Math.abs(projectedOp);
+        if (
+          !confirm(
+            `Peringatan: Pengeluaran ini memakai uang cadangan dividen/laba ditahan sebesar ${formatIDR(
+              breach
+            )}.\n\nTetap lanjutkan mencatat transaksi ini?`
+          )
+        ) {
+          return;
+        }
+      }
+    }
 
     const { error } = await sb.from("transactions").insert({
       brand_id: form.brand_id,
@@ -859,6 +892,18 @@ function TransactionsContent() {
                 className="mt-1 w-full rounded-xl border px-3 py-2 text-sm"
               />
             </label>
+
+            {mode !== "income" &&
+              (mode === "debt" || form.payment_status === "sudah_dibayar") &&
+              brandEnvelope &&
+              Number(form.amount) > 0 &&
+              brandEnvelope.envelopes.operatingCash - Number(form.amount) < 0 && (
+                <div className="sm:col-span-3 rounded-xl border border-rose-400/40 bg-rose-500/15 px-3.5 py-2.5 text-xs text-rose-100">
+                  <b>⚠ Peringatan Tembus Cadangan:</b> Pengeluaran ini memakai uang cadangan dividen/laba ditahan sebesar{" "}
+                  <b>{formatIDR(Math.abs(brandEnvelope.envelopes.operatingCash - Number(form.amount)))}</b>{" "}
+                  (Kas Operasional saat ini: {formatIDR(brandEnvelope.envelopes.operatingCash)}). Admin tetap bisa melanjutkan.
+                </div>
+              )}
 
             <div className="flex items-end">
               <button

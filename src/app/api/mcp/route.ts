@@ -17,6 +17,11 @@ import {
 import { createAndSendInvitation, listTeamInvitationStatus } from "@/lib/invitations";
 import { sendManagementFeeSlips, sendPayslipsByEmail } from "@/lib/slip-mailer";
 import {
+  getBrandEnvelopeBalances,
+  markReserveTransferred,
+  recordRetainedEarningsUsage,
+} from "@/lib/envelopes";
+import {
   accumulateDividendAccruals,
   aggregateFeeSplitByPerson,
   computeFeeSplit,
@@ -471,6 +476,50 @@ const TOOLS = [
         memberKey: { type: "string" },
         payslipId: { type: "string" },
         sendAll: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_envelope_balances",
+    description:
+      "Lihat saldo 4 amplop virtual (Kas Operasional, Cadangan Dividen, Laba Ditahan, Mgmt Fee Belum Dibayar) + Total Kas Buku dan status peringatan tembus cadangan untuk suatu brand.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        brandId: { type: "string" },
+        brand_id: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "use_retained_earnings",
+    description:
+      "Catat pemakaian Laba Ditahan untuk suatu brand (mengurangi saldo amplop Laba Ditahan dan menambah Kas Operasional secara virtual).",
+    inputSchema: {
+      type: "object",
+      required: ["amount", "date", "reason"],
+      properties: {
+        brandId: { type: "string" },
+        brand_id: { type: "string" },
+        amount: { type: "number" },
+        date: { type: "string", description: "YYYY-MM-DD" },
+        reason: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mark_reserve_transferred",
+    description:
+      "Tandai checklist pisah uang ke pocket (PT VTN Deviden & Profit Ditahan) pada sebuah book closing sebagai sudah dipindah.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bookClosingId: { type: "string" },
+        book_closing_id: { type: "string" },
+        notes: { type: "string" },
       },
       additionalProperties: false,
     },
@@ -1732,6 +1781,44 @@ export async function POST(request: NextRequest) {
           profileId: typeof args.profileId === "string" ? args.profileId : undefined,
           memberKey: typeof args.memberKey === "string" ? args.memberKey : undefined,
           sendAll: args.sendAll === true,
+        });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult(result) });
+      }
+
+      case "get_envelope_balances": {
+        const brandId = String(args.brandId || args.brand_id || "").trim();
+        if (!brandId) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult({ error: "brandId / brand_id wajib diisi." }, true),
+          });
+        }
+        const balances = await getBrandEnvelopeBalances(adminDb, brandId);
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult(balances) });
+      }
+
+      case "use_retained_earnings": {
+        const brandId = String(args.brandId || args.brand_id || "").trim();
+        const amount = Number(args.amount);
+        const date = String(args.date || "").trim();
+        const reason = String(args.reason || "").trim();
+        const result = await recordRetainedEarningsUsage(adminDb, {
+          brandId,
+          amount,
+          date,
+          reason,
+          createdByName: "MCP Client",
+        });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult(result) });
+      }
+
+      case "mark_reserve_transferred": {
+        const bookClosingId = String(args.bookClosingId || args.book_closing_id || "").trim();
+        const result = await markReserveTransferred(adminDb, {
+          bookClosingId,
+          transferredByName: "MCP Client",
+          notes: typeof args.notes === "string" ? args.notes : undefined,
         });
         return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult(result) });
       }

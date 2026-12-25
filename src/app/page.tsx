@@ -15,6 +15,7 @@ import type {
   TransactionRow,
 } from "@/lib/types";
 import { formatDateID, formatIDR } from "@/lib/format";
+import type { BrandEnvelopeBalance } from "@/lib/envelopes";
 import { BrandSelect, Card, EmptySupabase, StatCard } from "@/components/ui";
 import { ShareSummaryModal } from "@/components/ShareSummaryModal";
 import { PeriodFilterBar } from "@/components/PeriodFilterBar";
@@ -46,6 +47,31 @@ export default function DashboardPage() {
   const [shareOpen, setShareOpen] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [lastLoadedAt, setLastLoadedAt] = useState<Date | null>(null);
+  const [envelopesByBrand, setEnvelopesByBrand] = useState<BrandEnvelopeBalance[]>([]);
+  const [retainedTarget, setRetainedTarget] = useState<BrandEnvelopeBalance | null>(null);
+  const [retainedForm, setRetainedForm] = useState({
+    amount: "",
+    date: new Date().toISOString().slice(0, 10),
+    reason: "",
+  });
+  const [retainedBusy, setRetainedBusy] = useState(false);
+  const [retainedMsg, setRetainedMsg] = useState("");
+
+  const loadEnvelopes = useCallback(async (targetBrandId: string) => {
+    try {
+      const res = await fetch(`/api/envelopes?brandId=${encodeURIComponent(targetBrandId || "all")}`, {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { envelopesByBrand?: BrandEnvelopeBalance[] };
+        if (Array.isArray(json.envelopesByBrand)) {
+          setEnvelopesByBrand(json.envelopesByBrand);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const load = useCallback(async () => {
     const sb = getSupabase();
@@ -89,10 +115,50 @@ export default function DashboardPage() {
     load();
   }, [load]);
 
+  useEffect(() => {
+    if (!authLoading && role && role !== "karyawan") {
+      loadEnvelopes(brandId);
+    }
+  }, [authLoading, role, brandId, loadEnvelopes]);
+
   async function refresh() {
     setRefreshing(true);
-    await load();
+    await Promise.all([load(), loadEnvelopes(brandId)]);
     setRefreshing(false);
+  }
+
+  async function handleUseRetained(e: React.FormEvent) {
+    e.preventDefault();
+    if (!retainedTarget || !editable) return;
+    setRetainedBusy(true);
+    setRetainedMsg("");
+    try {
+      const res = await fetch("/api/envelopes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "use_retained",
+          brandId: retainedTarget.brandId,
+          amount: Number(retainedForm.amount),
+          date: retainedForm.date,
+          reason: retainedForm.reason,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setRetainedMsg(json.error || `Gagal mencatat pemakaian (HTTP ${res.status})`);
+        return;
+      }
+      setRetainedTarget(null);
+      setRetainedForm({
+        amount: "",
+        date: new Date().toISOString().slice(0, 10),
+        reason: "",
+      });
+      await loadEnvelopes(brandId);
+    } finally {
+      setRetainedBusy(false);
+    }
   }
 
   const periodRange = useMemo(
@@ -593,6 +659,231 @@ export default function DashboardPage() {
         <StatCard label="Nilai Aset" value={formatIDR(totalAssets)} sub="Printer, bahan, inventaris" />
         <StatCard label="Hutang Perusahaan" value={formatIDR(companyDebt)} sub="Di luar hutang investor" tone="warning" />
       </div>
+
+      {/* SALDO AMPLOP PER BRAND */}
+      {envelopesByBrand.length > 0 && (
+        <div className="space-y-4">
+          {envelopesByBrand.map((env) => (
+            <Card key={env.brandId} className="space-y-4 p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-white sm:text-base">
+                    Saldo Amplop — {env.brandName}
+                  </h3>
+                  <p className="text-[11px] text-blue-200/75">
+                    Pembagian kas virtual ke amplop operasional, cadangan dividen, laba ditahan, &amp; fee tim.
+                  </p>
+                </div>
+                <div className="rounded-xl border border-white/15 bg-white/[0.04] px-3 py-1.5 text-right">
+                  <p className="text-[10px] text-blue-200/75">Total Kas Buku (blu + Mayar + Shopee)</p>
+                  <p className="text-sm font-black text-white">{formatIDR(env.totalBookCash)}</p>
+                </div>
+              </div>
+
+              {env.warning.isBreaching && (
+                <div className="rounded-2xl border border-rose-400/40 bg-rose-500/15 px-4 py-3 text-xs text-rose-100">
+                  <p className="font-bold text-rose-200">
+                    ⚠ Peringatan Tembus Cadangan!
+                  </p>
+                  <p className="mt-0.5">{env.warning.message}</p>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div
+                  className={`rounded-2xl border p-3.5 ${
+                    env.envelopes.operatingCash < 0
+                      ? "border-rose-400/40 bg-rose-500/10"
+                      : "border-emerald-400/25 bg-emerald-500/10"
+                  }`}
+                >
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-blue-200/80">
+                    1. Kas Operasional
+                  </p>
+                  <p
+                    className={`mt-1 text-base font-black ${
+                      env.envelopes.operatingCash < 0 ? "text-rose-300" : "text-emerald-300"
+                    }`}
+                  >
+                    {formatIDR(env.envelopes.operatingCash)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-300">
+                    Uang bebas untuk belanja (Kas Buku − Cadangan).
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-blue-400/25 bg-blue-500/10 p-3.5">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-blue-200/80">
+                    2. Cadangan Dividen (Cair Tahunan)
+                  </p>
+                  <p className="mt-1 text-base font-black text-white">
+                    {formatIDR(env.envelopes.dividendReserve)}
+                  </p>
+                  {env.dividendByRecipient.length > 0 ? (
+                    <ul className="mt-1.5 space-y-0.5 text-[11px] text-slate-300">
+                      {env.dividendByRecipient.map((d) => (
+                        <li key={d.recipientName} className="flex justify-between gap-2">
+                          <span className="truncate">{d.recipientName}</span>
+                          <b className="shrink-0 text-white">{formatIDR(d.amount)}</b>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1 text-[11px] text-slate-400">Belum ada dividen tercatat.</p>
+                  )}
+                </div>
+
+                <div className="flex flex-col justify-between rounded-2xl border border-indigo-400/25 bg-indigo-500/10 p-3.5">
+                  <div>
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-blue-200/80">
+                      3. Laba Ditahan
+                    </p>
+                    <p className="mt-1 text-base font-black text-white">
+                      {formatIDR(env.envelopes.retainedEarnings)}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-300">
+                      Akumulasi {formatIDR(env.retainedDetails.accumulated)}
+                      {env.retainedDetails.used > 0
+                        ? ` · Terpakai ${formatIDR(env.retainedDetails.used)}`
+                        : ""}
+                    </p>
+                  </div>
+                  {editable && env.retainedDetails.remaining > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRetainedMsg("");
+                        setRetainedTarget(env);
+                      }}
+                      className="mt-2.5 w-full rounded-xl border border-indigo-300/35 bg-indigo-500/25 px-3 py-1.5 text-[11px] font-bold text-indigo-100 hover:bg-indigo-500/40"
+                    >
+                      Pakai Laba Ditahan
+                    </button>
+                  )}
+                </div>
+
+                <div className="rounded-2xl border border-amber-400/25 bg-amber-500/10 p-3.5">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-blue-200/80">
+                    4. Mgmt Fee Belum Dibayar
+                  </p>
+                  <p className="mt-1 text-base font-black text-amber-200">
+                    {formatIDR(env.envelopes.unpaidManagementFee)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-300">
+                    Kewajiban management fee periode tutup buku yang belum ditransfer ke tim.
+                  </p>
+                </div>
+              </div>
+
+              {env.retainedDetails.usages.length > 0 && (
+                <div className="rounded-2xl border border-white/10 bg-black/20 p-3 text-xs">
+                  <p className="font-semibold text-blue-200">
+                    Riwayat Pemakaian Laba Ditahan ({env.retainedDetails.usages.length})
+                  </p>
+                  <ul className="mt-1.5 space-y-1 text-[11px] text-slate-300">
+                    {env.retainedDetails.usages.slice(0, 5).map((u) => (
+                      <li key={u.id} className="flex flex-wrap justify-between gap-2">
+                        <span>
+                          {formatDateID(u.usage_date)} — {u.reason}
+                        </span>
+                        <b className="text-amber-300">−{formatIDR(u.amount)}</b>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </Card>
+          ))}
+        </div>
+      )}
+
+      {/* Modal Pakai Laba Ditahan */}
+      {retainedTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => setRetainedTarget(null)}
+        >
+          <div className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+            <Card className="space-y-4 p-5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-white">
+                    Pakai Laba Ditahan — {retainedTarget.brandName}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    Saldo tersedia: <b className="text-white">{formatIDR(retainedTarget.retainedDetails.remaining)}</b>.
+                    Pemakaian akan menambah Kas Operasional secara virtual.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRetainedTarget(null)}
+                  className="rounded-lg px-2 py-1 text-xs text-slate-400 hover:bg-white/10 hover:text-white"
+                >
+                  ✕
+                </button>
+              </div>
+              <form onSubmit={handleUseRetained} className="space-y-3 text-xs">
+                <label className="block">
+                  <span className="text-blue-200">Nominal (Rp)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={retainedTarget.retainedDetails.remaining}
+                    required
+                    value={retainedForm.amount}
+                    onChange={(e) => setRetainedForm((f) => ({ ...f, amount: e.target.value }))}
+                    placeholder="Contoh: 250000"
+                    className="mt-1 w-full rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-blue-200">Tanggal</span>
+                  <input
+                    type="date"
+                    required
+                    value={retainedForm.date}
+                    onChange={(e) => setRetainedForm((f) => ({ ...f, date: e.target.value }))}
+                    className="mt-1 w-full rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-blue-200">Alasan Pemakaian</span>
+                  <input
+                    type="text"
+                    required
+                    value={retainedForm.reason}
+                    onChange={(e) => setRetainedForm((f) => ({ ...f, reason: e.target.value }))}
+                    placeholder="Mis. Restock bahan baku mendesak / beli alat produksi"
+                    className="mt-1 w-full rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white"
+                  />
+                </label>
+                {retainedMsg && (
+                  <p className="rounded-xl border border-rose-400/30 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
+                    {retainedMsg}
+                  </p>
+                )}
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setRetainedTarget(null)}
+                    className="rounded-xl border border-white/15 bg-white/5 px-3.5 py-2 font-semibold text-slate-200"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={retainedBusy}
+                    className="rounded-xl bg-indigo-600 px-4 py-2 font-bold text-white hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    {retainedBusy ? "Menyimpan…" : "Simpan Pemakaian"}
+                  </button>
+                </div>
+              </form>
+            </Card>
+          </div>
+        </div>
+      )}
 
       {/* LAST TRANSACTIONS & BELUM REIMBURSE — Gaya daftar Finora dengan ikon & tombol View All ↗ */}
       <div className="grid gap-3.5 lg:grid-cols-2">

@@ -15,6 +15,7 @@ import {
   type TransactionRow,
 } from "@/lib/types";
 import { formatDateID, formatIDR } from "@/lib/format";
+import type { BrandEnvelopeBalance } from "@/lib/envelopes";
 import { AccessDenied, BrandSelect, Card, EmptySupabase, ReadOnlyNotice, StatCard } from "@/components/ui";
 import { canEdit, canManageTeam, canViewOperations, useAuth } from "@/lib/auth";
 import { useBrandsChannels } from "@/lib/useData";
@@ -68,13 +69,16 @@ export default function ClosingsPage() {
     }
   }, [brands, formBrandId]);
 
+  const [envelopesByBrand, setEnvelopesByBrand] = useState<BrandEnvelopeBalance[]>([]);
+  const [transferringId, setTransferringId] = useState<string | null>(null);
+
   const load = useCallback(async () => {
     const sb = getSupabase();
     if (!sb) {
       setLoading(false);
       return;
     }
-    const [c, t, f, p] = await Promise.all([
+    const [c, t, f, p, envRes] = await Promise.all([
       sb.from("book_closings").select("*, brands(name)").order("cutoff_date", { ascending: false }),
       sb.from("transactions").select("*").order("txn_date", { ascending: false }).limit(5000),
       sb.from("fee_splits").select("*").order("effective_from", { ascending: false }),
@@ -82,6 +86,9 @@ export default function ClosingsPage() {
         .from("payslips")
         .select("*, employees(name, is_management, brand_id), payroll_periods(period, brand_id)")
         .limit(2000),
+      fetch("/api/envelopes?brandId=all", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : { envelopesByBrand: [] }))
+        .catch(() => ({ envelopesByBrand: [] })),
     ]);
 
     if (c.error && !c.error.message.includes("book_closings")) {
@@ -92,12 +99,34 @@ export default function ClosingsPage() {
     if (t.data) setTxns(t.data as TransactionRow[]);
     if (f.data) setFeeSplits(latestFeeSplitsByBrand(f.data as FeeSplitRow[]));
     if (p.data) setPayslips(p.data as Payslip[]);
+    if (Array.isArray(envRes?.envelopesByBrand)) setEnvelopesByBrand(envRes.envelopesByBrand);
     setLoading(false);
   }, []);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  async function markTransferred(bookClosingId: string) {
+    if (!editable) return;
+    setTransferringId(bookClosingId);
+    try {
+      const res = await fetch("/api/envelopes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "mark_transferred", bookClosingId }),
+      });
+      if (res.ok) {
+        await load();
+      } else {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setMsgTone("error");
+        setMsg(json.error || "Gagal menandai pisah uang.");
+      }
+    } finally {
+      setTransferringId(null);
+    }
+  }
 
   // Jika brand dipilih & sudah pernah tutup buku sebelumnya, sarankan start_date = cutoff terakhir + 1 hari
   useEffect(() => {
@@ -548,6 +577,50 @@ export default function ClosingsPage() {
                     </p>
                   </div>
                 </div>
+
+                {(c.dividend_amount > 0 || c.retained_amount > 0) && (() => {
+                  const brandEnv = envelopesByBrand.find((e) => e.brandId === c.brand_id);
+                  const transfer = brandEnv?.reserveTransfers.find((t) => t.book_closing_id === c.id);
+                  const isDone = Boolean(transfer?.transferred);
+                  return (
+                    <div
+                      className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3 text-xs ${
+                        isDone
+                          ? "border-emerald-400/25 bg-emerald-500/10"
+                          : "border-amber-400/30 bg-amber-500/10"
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <p className="font-bold text-white">
+                          {isDone ? "✓ Pisah Uang ke Pocket Selesai" : "Checklist Pisah Uang ke Pocket bluGether"}
+                        </p>
+                        <p className="text-[11px] text-slate-200">
+                          Pindah ke <b>PT VTN Deviden</b>: <b>{formatIDR(c.dividend_amount)}</b>
+                          {brandEnv ? ` (Target saldo pocket: ${formatIDR(brandEnv.envelopes.dividendReserve)})` : ""}
+                          {" · "}
+                          Pindah ke <b>Profit Ditahan</b>: <b>{formatIDR(c.retained_amount)}</b>
+                          {brandEnv ? ` (Target saldo pocket: ${formatIDR(brandEnv.envelopes.retainedEarnings)})` : ""}
+                        </p>
+                        {isDone && transfer?.transferred_at && (
+                          <p className="text-[10px] text-emerald-200/80">
+                            Ditandai sudah dipindah oleh {transfer.transferred_by_name ?? "Admin"} pada{" "}
+                            {formatDateID(transfer.transferred_at)}
+                          </p>
+                        )}
+                      </div>
+                      {editable && !isDone && (
+                        <button
+                          type="button"
+                          disabled={transferringId === c.id}
+                          onClick={() => markTransferred(c.id)}
+                          className="rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow shadow-emerald-600/25 hover:bg-emerald-500 disabled:opacity-50"
+                        >
+                          {transferringId === c.id ? "Menyimpan…" : "Sudah dipindah"}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
               </Card>
             );
           })

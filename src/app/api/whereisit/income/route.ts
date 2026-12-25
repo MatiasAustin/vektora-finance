@@ -4,6 +4,7 @@ import type { WhereIsItIncomeResponse, WhereIsItSource, WhereIsItStatus } from "
 import { getWhereIsItServerConfig } from "@/lib/whereisit-server";
 
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 
 const ALLOWED_SOURCES = new Set<WhereIsItSource>(["all", "store", "strava"]);
 const ALLOWED_STATUSES = new Set<WhereIsItStatus>(["paid", "pending", "all"]);

@@ -9,6 +9,7 @@ import {
 } from "@/lib/mcp-server";
 
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 
 async function authorizeAdmin(request: NextRequest) {
   if (!isSupabaseConfigured) {

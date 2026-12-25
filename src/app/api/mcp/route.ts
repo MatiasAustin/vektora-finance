@@ -13,6 +13,7 @@ import {
 } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 
 const MCP_PROTOCOL_VERSION = "2024-11-05";
 

@@ -7,6 +7,7 @@ import {
 } from "@/lib/whereisit-server";
 
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 
 async function authorizeRequest(request: NextRequest, requireWrite: boolean) {
   if (!isSupabaseConfigured) {

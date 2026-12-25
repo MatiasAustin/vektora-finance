@@ -54,12 +54,16 @@ export function createServerSupabase(request: NextRequest, response: NextRespons
   );
 }
 
+const noStoreFetch: typeof fetch = (input, init) =>
+  fetch(input, { ...init, cache: "no-store" });
+
 /** Client untuk App Router API Route Handler (tanpa NextResponse.next()). */
 export function createRouteHandlerSupabase(request: NextRequest) {
   return createSsrClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL as string,
     supabasePublishableKey,
     {
+      global: { fetch: noStoreFetch },
       cookies: {
         getAll() {
           return request.cookies.getAll();
@@ -84,6 +88,7 @@ export function createAdminSupabase(): SupabaseClient | null {
     "";
   if (!url || !secretKey) return null;
   return createClient(url, secretKey, {
+    global: { fetch: noStoreFetch },
     auth: {
       persistSession: false,
       autoRefreshToken: false,

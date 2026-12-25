@@ -312,6 +312,50 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "update_fee_split",
+    description:
+      "Ubah konfigurasi fee split (penerima management fee, penerima dividen, dan/atau rasio dividen/management fee/laba ditahan) untuk suatu brand.",
+    inputSchema: {
+      type: "object",
+      required: ["brandId"],
+      properties: {
+        brandId: { type: "string" },
+        managementFeeRecipients: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["name", "pct_of_fee"],
+            properties: {
+              name: { type: "string" },
+              pct_of_fee: { type: "number" },
+              profile_id: { type: ["string", "null"] },
+              employee_id: { type: ["string", "null"] },
+            },
+            additionalProperties: false,
+          },
+        },
+        dividendRecipients: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["name", "pct_of_dividend"],
+            properties: {
+              name: { type: "string" },
+              pct_of_dividend: { type: "number" },
+              profile_id: { type: ["string", "null"] },
+              employee_id: { type: ["string", "null"] },
+            },
+            additionalProperties: false,
+          },
+        },
+        dividendPct: { type: "number" },
+        managementFeePct: { type: "number" },
+        retainedPct: { type: "number" },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -1070,6 +1114,194 @@ export async function POST(request: NextRequest) {
             dividendPayouts: dividends ?? [],
           }),
         });
+      }
+
+      case "update_fee_split": {
+        const brandId = String(args.brandId || "").trim();
+        if (!brandId) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: "brandId wajib diisi." }, true) });
+        }
+
+        const { data: splitRows, error: fetchErr } = await adminDb
+          .from("fee_splits")
+          .select("*")
+          .eq("brand_id", brandId)
+          .order("effective_from", { ascending: false })
+          .limit(1);
+
+        if (fetchErr) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: fetchErr.message }, true) });
+        }
+        const current = (splitRows?.[0] ?? null) as FeeSplitRow | null;
+        if (!current) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult({ error: `Konfigurasi fee_splits untuk brandId ${brandId} tidak ditemukan.` }, true),
+          });
+        }
+
+        const patch: Record<string, unknown> = {};
+
+        if (args.managementFeeRecipients !== undefined) {
+          if (!Array.isArray(args.managementFeeRecipients) || args.managementFeeRecipients.length === 0) {
+            return NextResponse.json({
+              jsonrpc: "2.0",
+              id,
+              result: toolResult({ error: "managementFeeRecipients harus berupa array tidak kosong." }, true),
+            });
+          }
+          let totalFeePct = 0;
+          const normalized = [];
+          for (const item of args.managementFeeRecipients) {
+            if (!item || typeof item !== "object") {
+              return NextResponse.json({
+                jsonrpc: "2.0",
+                id,
+                result: toolResult({ error: "Setiap item managementFeeRecipients harus berupa object." }, true),
+              });
+            }
+            const rec = item as Record<string, unknown>;
+            const name = typeof rec.name === "string" ? rec.name.trim() : "";
+            const pct = Number(rec.pct_of_fee);
+            if (!name || !Number.isFinite(pct) || pct < 0) {
+              return NextResponse.json({
+                jsonrpc: "2.0",
+                id,
+                result: toolResult({ error: `Item managementFeeRecipients tidak valid: ${JSON.stringify(rec)}` }, true),
+              });
+            }
+            totalFeePct += pct;
+            normalized.push({
+              name,
+              pct_of_fee: pct,
+              profile_id: typeof rec.profile_id === "string" && rec.profile_id.trim() ? rec.profile_id.trim() : null,
+              employee_id: typeof rec.employee_id === "string" && rec.employee_id.trim() ? rec.employee_id.trim() : null,
+            });
+          }
+          if (Math.abs(totalFeePct - 100) > 1e-6) {
+            return NextResponse.json({
+              jsonrpc: "2.0",
+              id,
+              result: toolResult(
+                { error: `Total pct_of_fee managementFeeRecipients harus tepat 100 (saat ini: ${totalFeePct}).` },
+                true
+              ),
+            });
+          }
+          patch.management_fee_recipients = normalized;
+        }
+
+        if (args.dividendRecipients !== undefined) {
+          if (!Array.isArray(args.dividendRecipients) || args.dividendRecipients.length === 0) {
+            return NextResponse.json({
+              jsonrpc: "2.0",
+              id,
+              result: toolResult({ error: "dividendRecipients harus berupa array tidak kosong." }, true),
+            });
+          }
+          let totalDivPct = 0;
+          const normalized = [];
+          for (const item of args.dividendRecipients) {
+            if (!item || typeof item !== "object") {
+              return NextResponse.json({
+                jsonrpc: "2.0",
+                id,
+                result: toolResult({ error: "Setiap item dividendRecipients harus berupa object." }, true),
+              });
+            }
+            const rec = item as Record<string, unknown>;
+            const name = typeof rec.name === "string" ? rec.name.trim() : "";
+            const pct = Number(rec.pct_of_dividend);
+            if (!name || !Number.isFinite(pct) || pct < 0) {
+              return NextResponse.json({
+                jsonrpc: "2.0",
+                id,
+                result: toolResult({ error: `Item dividendRecipients tidak valid: ${JSON.stringify(rec)}` }, true),
+              });
+            }
+            totalDivPct += pct;
+            normalized.push({
+              name,
+              pct_of_dividend: pct,
+              profile_id: typeof rec.profile_id === "string" && rec.profile_id.trim() ? rec.profile_id.trim() : null,
+              employee_id: typeof rec.employee_id === "string" && rec.employee_id.trim() ? rec.employee_id.trim() : null,
+            });
+          }
+          if (Math.abs(totalDivPct - 100) > 1e-6) {
+            return NextResponse.json({
+              jsonrpc: "2.0",
+              id,
+              result: toolResult(
+                { error: `Total pct_of_dividend dividendRecipients harus tepat 100 (saat ini: ${totalDivPct}).` },
+                true
+              ),
+            });
+          }
+          patch.dividend_recipients = normalized;
+        }
+
+        const hasRatioChange =
+          args.dividendPct !== undefined ||
+          args.managementFeePct !== undefined ||
+          args.retainedPct !== undefined;
+
+        if (hasRatioChange) {
+          const nextDividendPct = args.dividendPct !== undefined ? Number(args.dividendPct) : Number(current.dividend_pct);
+          const nextMgmtFeePct =
+            args.managementFeePct !== undefined ? Number(args.managementFeePct) : Number(current.management_fee_pct);
+          const nextRetainedPct = args.retainedPct !== undefined ? Number(args.retainedPct) : Number(current.retained_pct);
+
+          if (
+            !Number.isFinite(nextDividendPct) ||
+            !Number.isFinite(nextMgmtFeePct) ||
+            !Number.isFinite(nextRetainedPct) ||
+            nextDividendPct < 0 ||
+            nextMgmtFeePct < 0 ||
+            nextRetainedPct < 0
+          ) {
+            return NextResponse.json({
+              jsonrpc: "2.0",
+              id,
+              result: toolResult({ error: "dividendPct, managementFeePct, dan retainedPct harus berupa angka >= 0." }, true),
+            });
+          }
+          const sumRatio = nextDividendPct + nextMgmtFeePct + nextRetainedPct;
+          if (Math.abs(sumRatio - 100) > 1e-6) {
+            return NextResponse.json({
+              jsonrpc: "2.0",
+              id,
+              result: toolResult(
+                { error: `dividendPct + managementFeePct + retainedPct harus tepat 100 (saat ini: ${sumRatio}).` },
+                true
+              ),
+            });
+          }
+          if (args.dividendPct !== undefined) patch.dividend_pct = nextDividendPct;
+          if (args.managementFeePct !== undefined) patch.management_fee_pct = nextMgmtFeePct;
+          if (args.retainedPct !== undefined) patch.retained_pct = nextRetainedPct;
+        }
+
+        if (Object.keys(patch).length === 0) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult({ error: "Tidak ada field yang dikirim untuk diubah." }, true),
+          });
+        }
+
+        const { data: updated, error: updateErr } = await adminDb
+          .from("fee_splits")
+          .update(patch)
+          .eq("id", current.id)
+          .select("*, brands(name)")
+          .single();
+
+        if (updateErr) {
+          return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: updateErr.message }, true) });
+        }
+
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ feeSplit: updated }) });
       }
 
       default:

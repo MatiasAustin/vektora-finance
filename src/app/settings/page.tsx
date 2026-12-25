@@ -73,11 +73,18 @@ export default function SettingsPage() {
   const loadMcpStatus = useCallback(async () => {
     try {
       const res = await fetch("/api/integrations/mcp", { cache: "no-store" });
+      const json = await res.json();
       if (res.ok) {
-        setMcpCfg((await res.json()) as SafeMcpConfigClient);
+        const cfg = json as SafeMcpConfigClient;
+        setMcpCfg(cfg);
+        if (cfg.dbError) {
+          setMcpMsg(`DB Error: ${cfg.dbError}`);
+        }
+      } else {
+        setMcpMsg(json?.error || `Gagal memuat status MCP (HTTP ${res.status})`);
       }
     } catch {
-      // ignore
+      setMcpMsg("Gagal memuat status MCP dari server.");
     }
   }, []);
 

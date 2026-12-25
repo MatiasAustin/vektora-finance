@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
-import { aggregateFeeSplitByPerson, computeFeeSplit, latestFeeSplitsByBrand, summarize } from "@/lib/types";
-import type { BookClosingRow, Brand, DividendPayout, FeeSplitRow, PersonPayoutSummary, Profile, TransactionRow } from "@/lib/types";
+import { accumulateDividendAccruals, aggregateFeeSplitByPerson, computeFeeSplit, latestFeeSplitsByBrand, summarize } from "@/lib/types";
+import type { BookClosingRow, Brand, DividendAccrual, DividendPayout, FeeSplitRow, PersonPayoutSummary, Profile, TransactionRow } from "@/lib/types";
 import { formatDateID, formatIDR, printWithTitle } from "@/lib/format";
 import { AccessDenied, BrandSelect, Card, EmptySupabase, ReadOnlyNotice } from "@/components/ui";
 import { PeriodFilterBar } from "@/components/PeriodFilterBar";
@@ -52,6 +52,8 @@ export default function FeeSplitPage() {
   const [year, setYear] = useState(2026);
   const [yearTxns, setYearTxns] = useState<TransactionRow[]>([]);
   const [payouts, setPayouts] = useState<DividendPayout[]>([]);
+  const [accruals, setAccruals] = useState<DividendAccrual[]>([]);
+  const [disbursingBrandId, setDisbursingBrandId] = useState<string | null>(null);
   const [divMsg, setDivMsg] = useState("");
   const [selectedPayout, setSelectedPayout] = useState<DividendPayout | null>(null);
   const [sendVia, setSendVia] = useState<"whatsapp" | "email" | "langsung">("whatsapp");
@@ -114,7 +116,7 @@ export default function FeeSplitPage() {
   async function loadAnnual(y: number) {
     const sb = getSupabase();
     if (!sb) return;
-    const [t, p] = await Promise.all([
+    const [t, p, accRes] = await Promise.all([
       sb.from("transactions").select("*").gte("txn_date", `${y}-01-01`).lte("txn_date", `${y}-12-31`).limit(5000),
       sb
         .from("dividend_payouts")
@@ -122,13 +124,48 @@ export default function FeeSplitPage() {
         .eq("year", y)
         .order("brand_id")
         .order("recipient_name"),
+      fetch(`/api/dividends/accruals?fiscalYear=${y}`, { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : { accruals: [] }))
+        .catch(() => ({ accruals: [] })),
     ]);
     if (t.data) setYearTxns(t.data as TransactionRow[]);
     if (p.data) setPayouts(p.data as DividendPayout[]);
+    setAccruals(Array.isArray(accRes?.accruals) ? (accRes.accruals as DividendAccrual[]) : []);
   }
   useEffect(() => {
     loadAnnual(year);
   }, [year]);
+
+  async function disburseAnnual(targetBrandId: string, brandName: string, totalTercatat: number) {
+    if (!editable || totalTercatat <= 0) return;
+    if (
+      !confirm(
+        `Cairkan seluruh dividen tahun ${year} untuk ${brandName} sebesar ${formatIDR(totalTercatat)}?\n\nSemua accrual dividen berstatus "tercatat" di tahun ${year} akan ditandai "cair" dan 1 transaksi pengeluaran Dividen akan dicatat.`
+      )
+    ) {
+      return;
+    }
+    setDisbursingBrandId(targetBrandId);
+    setDivMsg("");
+    try {
+      const res = await fetch("/api/dividends/accruals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "disburse_year", brandId: targetBrandId, fiscalYear: year }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string; disbursedCount?: number; totalAmount?: number };
+      if (!res.ok) {
+        setDivMsg("Gagal mencairkan dividen: " + (json.error || `HTTP ${res.status}`));
+        return;
+      }
+      setDivMsg(
+        `Dividen tahun ${year} (${brandName}) berhasil dicairkan: ${formatIDR(json.totalAmount ?? totalTercatat)} (${json.disbursedCount ?? 0} accrual ditandai cair).`
+      );
+      await Promise.all([loadAnnual(year), load()]);
+    } finally {
+      setDisbursingBrandId(null);
+    }
+  }
 
   const activeBrandIds = useMemo(() => new Set(brands.filter((b) => b.is_active).map((b) => b.id)), [brands]);
   const visibleSplits = useMemo(
@@ -349,53 +386,6 @@ export default function FeeSplitPage() {
     () => (bid: string) => payouts.filter((p) => p.brand_id === bid),
     [payouts]
   );
-
-  async function createPayouts() {
-    if (!editable) return;
-    const sb = getSupabase();
-    if (!sb) return;
-    const rows: {
-      brand_id: string;
-      year: number;
-      recipient_name: string;
-      pct_of_dividend: number;
-      amount: number;
-      status: string;
-    }[] = [];
-    for (const s of visibleSplits) {
-      const fee = annualFee(s);
-      if (fee.dividend <= 0) continue;
-      const pctByName = new Map(
-        (s.dividend_recipients ?? []).map((r) => [r.name, r.pct_of_dividend])
-      );
-      for (const r of fee.dividendBreakdown) {
-        rows.push({
-          brand_id: s.brand_id,
-          year,
-          recipient_name: r.name,
-          pct_of_dividend: pctByName.get(r.name) ?? 0,
-          amount: r.amount,
-          status: "belum_dibayar",
-        });
-      }
-    }
-    if (rows.length === 0) {
-      setDivMsg(
-        `Tidak ada dividen untuk dicairkan di ${year} (laba tahunan ≤ 0 untuk brand yang tampil).`
-      );
-      return;
-    }
-    const { error } = await sb
-      .from("dividend_payouts")
-      .upsert(rows, { onConflict: "brand_id,year,recipient_name", ignoreDuplicates: true });
-    if (error) setDivMsg("Gagal buat pencairan: " + error.message);
-    else {
-      setDivMsg(
-        `Pencairan dividen ${year} dibuat (${rows.length} penerima). Jumlah dibekukan saat dibuat.`
-      );
-      loadAnnual(year);
-    }
-  }
 
   async function togglePayout(p: DividendPayout) {
     if (!editable) return;
@@ -748,106 +738,105 @@ export default function FeeSplitPage() {
         )}
       </Card>
 
-      {/* Total Diterima Per Orang (gabungan multi-peran management & dividen) */}
-      {perPersonTotals.length > 0 && (
+      {/* Total Diterima Per Orang (hanya Management Fee per periode; dividen dicatat terpisah & cair tahunan) */}
+      {perPersonTotals.some((p) => p.managementFeeTotal > 0) && (
         <Card>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-white sm:text-base">Total Diterima Per Orang</h3>
               <p className="text-[11px] text-blue-200/75">
-                Akumulasi otomatis per profil untuk multi-peran Management Fee maupun Dividen
-                {brandId === "all" ? " (lintas semua brand aktif)" : ""}. Klik <b>Paid</b> untuk mencatat pembayaran &amp;
+                Akumulasi otomatis Management Fee per profil
+                {brandId === "all" ? " (lintas semua brand aktif)" : ""}. Dividen dicatat terpisah dan cair 1x per tahun. Klik <b>Paid</b> untuk mencatat pembayaran &amp;
                 mengurangi saldo kas otomatis.
               </p>
             </div>
             <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-emerald-500/20 px-3 py-1 text-[10px] font-semibold leading-none text-emerald-200 ring-1 ring-emerald-400/30">
-              {perPersonTotals.length} Penerima
+              {perPersonTotals.filter((p) => p.managementFeeTotal > 0).length} Penerima
             </span>
           </div>
           <ul className="mt-3 space-y-2 text-xs">
-            {perPersonTotals.map((p) => {
-              const feeRoles = p.roles.filter((r) => r.kind === "management_fee");
-              const divRoles = p.roles.filter((r) => r.kind === "dividend");
-              const feeStatus = getPersonFeeStatus(p);
-              const isFeeFullyPaid = feeRoles.length > 0 && p.managementFeeTotal > 0 && feeStatus.remaining <= 0;
-              return (
-                <li
-                  key={p.key}
-                  className="rounded-2xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-bold text-white">
-                        {p.displayName}
-                        {p.roles.length > 1 && (
-                          <span className="ml-2 inline-flex items-center rounded-full bg-blue-500/20 px-2 py-0.5 text-[10px] font-semibold text-blue-200">
-                            {p.roles.length} peran
-                          </span>
-                        )}
-                        {isFeeFullyPaid && (
-                          <span className="ml-2 inline-flex items-center rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 ring-1 ring-emerald-400/30">
-                            ✓ Fee Paid
-                          </span>
-                        )}
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-slate-400">
-                        {p.roles
-                          .map(
-                            (r) =>
-                              `${r.roleName}${brandId === "all" ? ` (${r.brandName})` : ""} ${formatIDR(r.amount)}`
-                          )
-                          .join(" · ")}
-                      </p>
-                      {feeStatus.alreadyPaid > 0 && (
-                        <p className="mt-0.5 text-[11px] text-emerald-300/90">
-                          Fee sudah dibayar: <b>{formatIDR(feeStatus.alreadyPaid)}</b>
-                          {feeStatus.remaining > 0 ? ` · Sisa belum dibayar: ${formatIDR(feeStatus.remaining)}` : ""}
+            {perPersonTotals
+              .filter((p) => p.managementFeeTotal > 0)
+              .map((p) => {
+                const feeRoles = p.roles.filter((r) => r.kind === "management_fee");
+                const feeStatus = getPersonFeeStatus(p);
+                const isFeeFullyPaid = feeRoles.length > 0 && p.managementFeeTotal > 0 && feeStatus.remaining <= 0;
+                return (
+                  <li
+                    key={p.key}
+                    className="rounded-2xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-bold text-white">
+                          {p.displayName}
+                          {feeRoles.length > 1 && (
+                            <span className="ml-2 inline-flex items-center rounded-full bg-blue-500/20 px-2 py-0.5 text-[10px] font-semibold text-blue-200">
+                              {feeRoles.length} peran
+                            </span>
+                          )}
+                          {isFeeFullyPaid && (
+                            <span className="ml-2 inline-flex items-center rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 ring-1 ring-emerald-400/30">
+                              ✓ Fee Paid
+                            </span>
+                          )}
                         </p>
-                      )}
-                    </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
-                      <div className="text-right">
-                        <p className="text-sm font-black text-emerald-300">{formatIDR(p.totalAmount)}</p>
-                        <p className="text-[10px] text-slate-400">
-                          {feeRoles.length > 0 && `Mgmt Fee ${formatIDR(p.managementFeeTotal)}`}
-                          {feeRoles.length > 0 && divRoles.length > 0 && " + "}
-                          {divRoles.length > 0 && `Dividen ${formatIDR(p.dividendTotal)}`}
+                        <p className="mt-0.5 text-[11px] text-slate-400">
+                          {feeRoles
+                            .map(
+                              (r) =>
+                                `${r.roleName}${brandId === "all" ? ` (${r.brandName})` : ""} ${formatIDR(r.amount)}`
+                            )
+                            .join(" · ")}
                         </p>
+                        {feeStatus.alreadyPaid > 0 && (
+                          <p className="mt-0.5 text-[11px] text-emerald-300/90">
+                            Fee sudah dibayar: <b>{formatIDR(feeStatus.alreadyPaid)}</b>
+                            {feeStatus.remaining > 0 ? ` · Sisa belum dibayar: ${formatIDR(feeStatus.remaining)}` : ""}
+                          </p>
+                        )}
                       </div>
-                      {editable && feeRoles.length > 0 && feeStatus.remaining > 0 && (
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        <div className="text-right">
+                          <p className="text-sm font-black text-emerald-300">{formatIDR(p.managementFeeTotal)}</p>
+                          <p className="text-[10px] text-slate-400">
+                            Mgmt Fee {formatIDR(p.managementFeeTotal)}
+                          </p>
+                        </div>
+                        {editable && feeRoles.length > 0 && feeStatus.remaining > 0 && (
+                          <button
+                            type="button"
+                            disabled={payingKey === p.key}
+                            onClick={() => openPayModal(p)}
+                            title="Catat pembayaran Management Fee & kurangi saldo kas otomatis"
+                            className="rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white shadow shadow-emerald-600/30 transition hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            {payingKey === p.key
+                              ? "Memproses…"
+                              : feeStatus.alreadyPaid > 0
+                              ? `✓ Paid (${formatIDR(feeStatus.remaining)})`
+                              : "✓ Paid"}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          disabled={payingKey === p.key}
-                          onClick={() => openPayModal(p)}
-                          title="Catat pembayaran Management Fee & kurangi saldo kas otomatis"
-                          className="rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white shadow shadow-emerald-600/30 transition hover:bg-emerald-500 disabled:opacity-50"
+                          onClick={() => {
+                            setSlipPeriodMode("all");
+                            setPersonSlip({
+                              personKey: p.key,
+                              scopeBrandId: brandId,
+                              includeDividend: false,
+                            });
+                          }}
+                          className="rounded-xl border border-blue-400/35 bg-blue-500/20 px-3 py-1.5 text-[11px] font-bold text-blue-100 transition hover:bg-blue-500/35 hover:text-white"
                         >
-                          {payingKey === p.key
-                            ? "Memproses…"
-                            : feeStatus.alreadyPaid > 0
-                            ? `✓ Paid (${formatIDR(feeStatus.remaining)})`
-                            : "✓ Paid"}
+                          Cetak Slip
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSlipPeriodMode("all");
-                          setPersonSlip({
-                            personKey: p.key,
-                            scopeBrandId: brandId,
-                            includeDividend: feeRoles.length === 0 && divRoles.length > 0,
-                          });
-                        }}
-                        className="rounded-xl border border-blue-400/35 bg-blue-500/20 px-3 py-1.5 text-[11px] font-bold text-blue-100 transition hover:bg-blue-500/35 hover:text-white"
-                      >
-                        Cetak Slip
-                      </button>
+                      </div>
                     </div>
-                  </div>
-                </li>
-              );
-            })}
+                  </li>
+                );
+              })}
           </ul>
         </Card>
       )}
@@ -1145,7 +1134,7 @@ export default function FeeSplitPage() {
           <div>
             <h3 className="text-base font-bold text-white">Pencairan Dividen Tahunan</h3>
             <p className="text-xs text-slate-400">
-              Dicairkan 1x per tahun dari laba bersih tahun berjalan. Nilai dibekukan saat pencairan dibuat.
+              Dividen dicatat sebagai hak pemegang saham (accrual) per tutup buku dan dicairkan 1x per tahun.
             </p>
           </div>
           <label className="flex items-center gap-2 text-xs font-semibold text-blue-200">
@@ -1168,6 +1157,14 @@ export default function FeeSplitPage() {
           const bs = annualSum(s.brand_id);
           const fee = annualFee(s);
           const paid = payoutsFor(s.brand_id);
+          const brandAccruals = accruals.filter((a) => a.brand_id === s.brand_id && a.fiscal_year === year);
+          const accByRecipient = accumulateDividendAccruals(brandAccruals, {
+            brandId: s.brand_id,
+            fiscalYear: year,
+          });
+          const totalTercatat = accByRecipient.reduce((sum, a) => sum + a.tercatatAmount, 0);
+          const totalCair = accByRecipient.reduce((sum, a) => sum + a.cairAmount, 0);
+
           return (
             <div key={s.id} className="mt-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1175,64 +1172,123 @@ export default function FeeSplitPage() {
                   {s.brands?.name} — Tahun {year}
                 </p>
                 <p className="text-xs text-slate-300">
-                  Laba Tahunan: <b className="text-white">{formatIDR(bs.net)}</b> · Total Dividen ({s.dividend_pct}%):{" "}
+                  Laba Tahunan: <b className="text-white">{formatIDR(bs.net)}</b> · Estimasi Dividen ({s.dividend_pct}%):{" "}
                   <b className="text-emerald-300">{formatIDR(fee.dividend)}</b>
                 </p>
               </div>
-              {bs.net <= 0 && (
-                <p className="mt-2 text-xs text-amber-300">Belum ada laba bersih di tahun {year} — dividen Rp0.</p>
-              )}
-              {paid.length > 0 && (
-                <ul className="mt-3 space-y-2 text-xs">
-                  {paid.map((p) => (
-                    <li
-                      key={p.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3.5 py-2.5"
-                    >
-                      <span className="text-slate-200">
-                        <b className="text-white">{p.recipient_name}</b> · {formatIDR(p.amount)} ·{" "}
-                        <span
-                          className={
-                            p.status === "sudah_dibayar" ? "text-emerald-300" : "text-amber-300"
-                          }
-                        >
-                          {p.status === "sudah_dibayar" ? "Sudah dibayar" : "Belum dibayar"}
+
+              <div className="mt-3 rounded-xl border border-white/10 bg-black/25 p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-blue-200">
+                    Akumulasi Accrual Dividen {year}
+                  </p>
+                  <p className="text-[11px] text-slate-300">
+                    Tercatat (belum cair): <b className="text-amber-300">{formatIDR(totalTercatat)}</b>
+                    {totalCair > 0 && (
+                      <>
+                        {" "}· Sudah cair: <b className="text-emerald-300">{formatIDR(totalCair)}</b>
+                      </>
+                    )}
+                  </p>
+                </div>
+
+                {accByRecipient.length === 0 ? (
+                  <p className="mt-2 text-[11px] text-slate-400">
+                    Belum ada accrual dividen tercatat dari tutup buku di tahun {year}.
+                  </p>
+                ) : (
+                  <ul className="mt-2 space-y-1.5">
+                    {accByRecipient.map((acc) => (
+                      <li
+                        key={acc.key}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/5 bg-white/[0.02] px-3 py-2"
+                      >
+                        <span className="font-semibold text-white">
+                          {acc.recipientName}{" "}
+                          <span className="text-[10px] font-normal text-slate-400">
+                            ({acc.accrualCount} periode tutup buku)
+                          </span>
                         </span>
-                        {p.sent_at ? ` · Terkirim (${p.sent_via})` : ""}
-                      </span>
-                      <span className="flex items-center gap-2">
-                        <button
-                          onClick={() => setSelectedPayout(p)}
-                          className="rounded-lg border border-blue-400/30 bg-blue-500/20 px-2.5 py-1 font-semibold text-blue-200 hover:bg-blue-500/30"
-                        >
-                          Buka Slip
-                        </button>
-                        {editable && (
-                          <button
-                            onClick={() => togglePayout(p)}
-                            className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 font-semibold text-slate-200 hover:bg-white/15"
+                        <span className="text-[11px]">
+                          {acc.tercatatAmount > 0 && (
+                            <span className="font-bold text-amber-300">
+                              Tercatat: {formatIDR(acc.tercatatAmount)}
+                            </span>
+                          )}
+                          {acc.tercatatAmount > 0 && acc.cairAmount > 0 && " · "}
+                          {acc.cairAmount > 0 && (
+                            <span className="font-bold text-emerald-300">
+                              Cair: {formatIDR(acc.cairAmount)}
+                            </span>
+                          )}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {editable && totalTercatat > 0 && (
+                  <button
+                    type="button"
+                    disabled={disbursingBrandId === s.brand_id}
+                    onClick={() => disburseAnnual(s.brand_id, s.brands?.name ?? "Brand", totalTercatat)}
+                    className="mt-3 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow shadow-emerald-600/30 hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    {disbursingBrandId === s.brand_id
+                      ? "Mencairkan…"
+                      : `Cairkan Dividen Tahunan ${year} (${formatIDR(totalTercatat)})`}
+                  </button>
+                )}
+              </div>
+
+              {paid.length > 0 && (
+                <div className="mt-3">
+                  <p className="text-[11px] font-semibold text-slate-400">
+                    Catatan Pencairan Historis ({year})
+                  </p>
+                  <ul className="mt-1.5 space-y-2 text-xs">
+                    {paid.map((p) => (
+                      <li
+                        key={p.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3.5 py-2.5"
+                      >
+                        <span className="text-slate-200">
+                          <b className="text-white">{p.recipient_name}</b> · {formatIDR(p.amount)} ·{" "}
+                          <span
+                            className={
+                              p.status === "sudah_dibayar" ? "text-emerald-300" : "text-amber-300"
+                            }
                           >
-                            {p.status === "sudah_dibayar" ? "Batalkan Lunas" : "✓ Tandai Dibayar"}
+                            {p.status === "sudah_dibayar" ? "Sudah dibayar" : "Belum dibayar"}
+                          </span>
+                          {p.sent_at ? ` · Terkirim (${p.sent_via})` : ""}
+                        </span>
+                        <span className="flex items-center gap-2">
+                          <button
+                            onClick={() => setSelectedPayout(p)}
+                            className="rounded-lg border border-blue-400/30 bg-blue-500/20 px-2.5 py-1 font-semibold text-blue-200 hover:bg-blue-500/30"
+                          >
+                            Buka Slip
                           </button>
-                        )}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                          {editable && (
+                            <button
+                              onClick={() => togglePayout(p)}
+                              className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 font-semibold text-slate-200 hover:bg-white/15"
+                            >
+                              {p.status === "sudah_dibayar" ? "Batalkan Lunas" : "✓ Tandai Dibayar"}
+                            </button>
+                          )}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               )}
             </div>
           );
         })}
 
-        {editable && (
-          <button
-            onClick={createPayouts}
-            className="mt-4 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow shadow-blue-600/30 hover:bg-blue-500"
-          >
-            Buat Pencairan Dividen {year}
-          </button>
-        )}
-        {divMsg && <p className="mt-2 text-xs text-blue-200">{divMsg}</p>}
+        {divMsg && <p className="mt-3 text-xs text-blue-200">{divMsg}</p>}
       </Card>
 
       {/* MODAL SLIP DIVIDEN TAHUNAN */}

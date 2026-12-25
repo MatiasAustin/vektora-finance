@@ -208,38 +208,52 @@ export default function ClosingsPage() {
 
     setSaving(true);
     setMsg("");
-    const { error } = await sb.from("book_closings").insert({
-      brand_id: formBrandId,
-      period: effectiveLabel,
-      start_date: formStartDate,
-      cutoff_date: formCutoff,
-      income: preview.sum.income,
-      expense: preview.sum.expense,
-      debt_paid: preview.sum.debtPaid,
-      fee_paid: preview.sum.feePaid,
-      belum_reimburse: preview.sum.belumReimburse,
-      operating_profit: preview.sum.operatingProfit,
-      net_cash: preview.sum.net,
-      dividend_amount: preview.dividendAmount,
-      management_fee_amount: preview.managementFeeAmount,
-      retained_amount: preview.retainedAmount,
-      payroll_total: preview.payrollTotal,
-      fee_split_snapshot: preview.feeSnapshot,
-      notes: formNotes.trim() || null,
-      closed_by: user?.id ?? null,
-      closed_by_name: profile?.full_name ?? user?.email ?? "Admin",
-    });
-    setSaving(false);
+    const { data: inserted, error } = await sb
+      .from("book_closings")
+      .insert({
+        brand_id: formBrandId,
+        period: effectiveLabel,
+        start_date: formStartDate,
+        cutoff_date: formCutoff,
+        income: preview.sum.income,
+        expense: preview.sum.expense,
+        debt_paid: preview.sum.debtPaid,
+        fee_paid: preview.sum.feePaid,
+        belum_reimburse: preview.sum.belumReimburse,
+        operating_profit: preview.sum.operatingProfit,
+        net_cash: preview.sum.net,
+        dividend_amount: preview.dividendAmount,
+        management_fee_amount: preview.managementFeeAmount,
+        retained_amount: preview.retainedAmount,
+        payroll_total: preview.payrollTotal,
+        fee_split_snapshot: preview.feeSnapshot,
+        notes: formNotes.trim() || null,
+        closed_by: user?.id ?? null,
+        closed_by_name: profile?.full_name ?? user?.email ?? "Admin",
+      })
+      .select()
+      .single();
 
     if (error) {
+      setSaving(false);
       setMsgTone("error");
       setMsg("Gagal tutup buku: " + error.message);
       return;
     }
+
+    if (inserted?.id) {
+      await fetch("/api/dividends/accruals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "record_closing", bookClosingId: inserted.id }),
+      }).catch(() => null);
+    }
+
+    setSaving(false);
     setFormLabel("");
     setFormNotes("");
     setMsgTone("info");
-    setMsg(`Tutup buku "${effectiveLabel}" untuk ${brandName} berhasil dikunci.`);
+    setMsg(`Tutup buku "${effectiveLabel}" untuk ${brandName} berhasil dikunci & accrual dividen dicatat.`);
     load();
   }
 
@@ -261,6 +275,11 @@ export default function ClosingsPage() {
       setMsg("Gagal membuka kembali tutup buku: " + error.message);
       return;
     }
+    await fetch("/api/dividends/accruals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "delete_closing", bookClosingId: c.id }),
+    }).catch(() => null);
     setMsgTone("info");
     setMsg(`Tutup buku "${c.period}" (${brandName}) dibuka kembali.`);
     load();
@@ -411,7 +430,7 @@ export default function ClosingsPage() {
 
                 <div className="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-4">
                   <div className="rounded-xl border border-white/10 bg-white/[0.03] p-2.5">
-                    <p className="text-[10px] text-blue-200/70">Dividen ({preview.feeSnapshot.dividend_pct}%)</p>
+                    <p className="text-[10px] text-blue-200/70">Dividen Tercatat ({preview.feeSnapshot.dividend_pct}%) · Cair Tahunan</p>
                     <p className="mt-0.5 font-bold text-white">{formatIDR(preview.dividendAmount)}</p>
                   </div>
                   <div className="rounded-xl border border-white/10 bg-white/[0.03] p-2.5">
@@ -502,7 +521,7 @@ export default function ClosingsPage() {
                 <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-3">
                   <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-3">
                     <p className="font-semibold text-blue-200">
-                      Dividen ({snap.dividend_pct ?? 0}%): {formatIDR(c.dividend_amount)}
+                      Dividen Tercatat ({snap.dividend_pct ?? 0}%) · Cair Tahunan: {formatIDR(c.dividend_amount)}
                     </p>
                     {snap.dividendBreakdown?.map((d) => (
                       <p key={d.name} className="mt-1 text-[11px] text-slate-300">

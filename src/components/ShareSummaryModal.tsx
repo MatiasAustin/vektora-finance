@@ -1,8 +1,22 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { aggregateFeeSplitByPerson, computeFeeSplit, latestFeeSplitsByBrand, summarize } from "@/lib/types";
-import type { AssetRow, Brand, FeeSplitRow, LiabilityRow, Profile, TransactionRow } from "@/lib/types";
+import {
+  accumulateDividendAccruals,
+  aggregateFeeSplitByPerson,
+  computeFeeSplit,
+  latestFeeSplitsByBrand,
+  summarize,
+} from "@/lib/types";
+import type {
+  AssetRow,
+  Brand,
+  DividendAccrual,
+  FeeSplitRow,
+  LiabilityRow,
+  Profile,
+  TransactionRow,
+} from "@/lib/types";
 import { formatDateID, formatIDR } from "@/lib/format";
 
 interface ShareSummaryModalProps {
@@ -56,6 +70,7 @@ export function ShareSummaryModal({
   const [note, setNote] = useState("");
   const [customText, setCustomText] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [dividendAccruals, setDividendAccruals] = useState<DividendAccrual[]>([]);
 
   const profileById = useMemo(() => {
     const m = new Map<string, Profile>();
@@ -68,6 +83,10 @@ export function ShareSummaryModal({
       setBrandId(initialBrandId);
       setCustomText(null);
       setCopied(false);
+      fetch("/api/dividends/accruals", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : { accruals: [] }))
+        .then((d) => setDividendAccruals(Array.isArray(d.accruals) ? d.accruals : []))
+        .catch(() => setDividendAccruals([]));
     }
   }, [open, initialBrandId]);
 
@@ -182,7 +201,7 @@ export function ShareSummaryModal({
             lines.push(
               `• *${bName}* (NP ${formatIDR(bNet)} · Skema ${sp.dividend_pct}/${sp.management_fee_pct}/${sp.retained_pct}):`
             );
-            lines.push(`  _Dividen (${sp.dividend_pct}% = ${formatIDR(fee.dividend)}):_`);
+            lines.push(`  _Dividen tercatat periode ini (cair tahunan, ${sp.dividend_pct}% = ${formatIDR(fee.dividend)}):_`);
             if (fee.dividendBreakdown.length > 0) {
               for (const r of fee.dividendBreakdown) {
                 lines.push(`    - ${recipientLabel(r.name, r.profile_id)} (${r.pct}%): ${formatIDR(r.amount)}`);
@@ -198,20 +217,34 @@ export function ShareSummaryModal({
           }
         }
 
-        const perPerson = aggregateFeeSplitByPerson(aggItems, profiles).filter((p) => p.totalAmount > 0);
+        const perPerson = aggregateFeeSplitByPerson(aggItems, profiles, {
+          includeDividendInTotal: false,
+        }).filter((p) => p.managementFeeTotal > 0);
         if (perPerson.length > 0) {
           lines.push("", "*Total Diterima Per Orang*");
           for (const p of perPerson) {
             const feeRoles = p.roles.filter((r) => r.kind === "management_fee");
-            const parts: string[] = [];
-            if (p.managementFeeTotal > 0) {
-              const roleNote = feeRoles.length > 1 ? ` [${feeRoles.length} peran]` : "";
-              parts.push(`Mgmt Fee ${formatIDR(p.managementFeeTotal)}${roleNote}`);
-            }
-            if (p.dividendTotal > 0) {
-              parts.push(`Dividen ${formatIDR(p.dividendTotal)}`);
-            }
-            lines.push(`• *${p.displayName}*: *${formatIDR(p.totalAmount)}* (${parts.join(" + ")})`);
+            const roleNote = feeRoles.length > 1 ? ` [${feeRoles.length} peran]` : "";
+            lines.push(
+              `• *${p.displayName}*: *${formatIDR(p.managementFeeTotal)}* (Mgmt Fee ${formatIDR(p.managementFeeTotal)}${roleNote})`
+            );
+          }
+        }
+
+        const fiscalYear =
+          periodMode === "custom" && toDate ? Number(toDate.slice(0, 4)) : new Date().getFullYear();
+        const yearAccumulation = accumulateDividendAccruals(dividendAccruals, {
+          brandId,
+          fiscalYear,
+        }).filter((a) => a.tercatatAmount > 0);
+        if (yearAccumulation.length > 0) {
+          const totalTercatat = yearAccumulation.reduce((s, a) => s + a.tercatatAmount, 0);
+          lines.push(
+            "",
+            `*Akumulasi Dividen ${fiscalYear} Tercatat (Belum Cair):* ${formatIDR(totalTercatat)}`
+          );
+          for (const a of yearAccumulation) {
+            lines.push(`• ${a.recipientName}: ${formatIDR(a.tercatatAmount)}`);
           }
         }
       }
@@ -223,7 +256,7 @@ export function ShareSummaryModal({
 
     lines.push("", "_Direkap melalui Vektora Finance_");
     return lines.join("\n");
-  }, [brands, brandId, periodMode, fromDate, toDate, scopedTxns, assets, liabilities, feeSplits, profiles, profileById, includeAssetsDebt, includeFeeSplit, note]);
+  }, [brands, brandId, periodMode, fromDate, toDate, scopedTxns, assets, liabilities, feeSplits, profiles, profileById, dividendAccruals, includeAssetsDebt, includeFeeSplit, note]);
 
   if (!open) return null;
 

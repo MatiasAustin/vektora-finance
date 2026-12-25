@@ -9,12 +9,22 @@ import {
   type WhereIsItIncomeResponse,
 } from "@/lib/whereisit";
 import {
+  deleteUnpaidAccrualsForClosing,
+  disburseAnnualDividends,
+  listDividendAccruals,
+  recordClosingDividendAccruals,
+} from "@/lib/dividend-accruals";
+import {
+  accumulateDividendAccruals,
+  aggregateFeeSplitByPerson,
   computeFeeSplit,
   findClosedPeriodForDate,
   latestFeeSplitsByBrand,
   summarize,
   type BookClosingRow,
+  type DividendAccrualStatus,
   type FeeSplitRow,
+  type Profile,
   type TransactionRow,
 } from "@/lib/types";
 
@@ -376,6 +386,50 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "list_dividend_accruals",
+    description:
+      "Lihat daftar accrual dividen per tutup buku dan akumulasi dividen tercatat per penerima per tahun buku.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        brandId: { type: "string" },
+        fiscalYear: { type: "number" },
+        status: { type: "string", enum: ["tercatat", "cair"] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "record_dividend_accrual",
+    description:
+      "Catat accrual dividen (status tercatat, cair tahunan) dari sebuah book_closing yang sudah ada (idempoten, tidak mendobelkan).",
+    inputSchema: {
+      type: "object",
+      required: ["bookClosingId"],
+      properties: {
+        bookClosingId: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "disburse_annual_dividends",
+    description:
+      "Cairkan seluruh accrual dividen tahunan yang berstatus tercatat untuk sebuah brand & tahun buku: menandai semua accrual tahun itu menjadi cair dan membuat 1 transaksi pengeluaran Dividen.",
+    inputSchema: {
+      type: "object",
+      required: ["brandId", "fiscalYear"],
+      properties: {
+        brandId: { type: "string" },
+        fiscalYear: { type: "number" },
+        disbursementDate: { type: "string", description: "YYYY-MM-DD (default hari ini Asia/Jakarta)" },
+        paymentMethod: { type: "string" },
+        notes: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -504,16 +558,23 @@ export async function POST(request: NextRequest) {
         const brandId = typeof args.brandId === "string" ? args.brandId.trim() : "";
         const startDate = typeof args.startDate === "string" ? args.startDate.trim() : "";
         const endDate = typeof args.endDate === "string" ? args.endDate.trim() : "";
+        const fiscalYear =
+          endDate && /^\d{4}/.test(endDate)
+            ? Number(endDate.slice(0, 4))
+            : new Date().getFullYear();
 
         let q = adminDb.from("transactions").select("*").limit(5000);
         if (brandId) q = q.eq("brand_id", brandId);
         if (startDate) q = q.gte("txn_date", startDate);
         if (endDate) q = q.lte("txn_date", endDate);
 
-        const [{ data: txns, error: tErr }, { data: splits }] = await Promise.all([
-          q,
-          adminDb.from("fee_splits").select("*, brands(name)").order("effective_from", { ascending: false }),
-        ]);
+        const [{ data: txns, error: tErr }, { data: splits }, { data: profilesData }, accruals] =
+          await Promise.all([
+            q,
+            adminDb.from("fee_splits").select("*, brands(name)").order("effective_from", { ascending: false }),
+            adminDb.from("profiles").select("id, email, full_name, role, brand_ids, employee_id, active"),
+            listDividendAccruals(adminDb, { brandId: brandId || undefined, fiscalYear }),
+          ]);
 
         if (tErr) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: tErr.message }, true) });
 
@@ -523,6 +584,61 @@ export async function POST(request: NextRequest) {
         const split = brandId ? latestSplits.find((s) => s.brand_id === brandId) : undefined;
         const feeSplit = split ? computeFeeSplit(summary.operatingProfit, split) : null;
 
+        const dividendPaidInPeriod = rows
+          .filter((t) => {
+            if (t.kind !== "expense" || t.payment_status !== "sudah_dibayar") return false;
+            const cat = (t.category ?? "").trim().toLowerCase();
+            const ref = (t.ref ?? "").trim().toUpperCase();
+            return cat === "dividen" || ref.startsWith("DIV|");
+          })
+          .reduce((s, t) => s + Number(t.amount || 0), 0);
+
+        const dividendRecorded = {
+          total: feeSplit?.dividend ?? 0,
+          status: "tercatat_cair_tahunan",
+          note: "Dividen tidak dicairkan per periode; dicatat sebagai hak pemegang saham untuk pencairan tahunan.",
+          breakdown: feeSplit?.dividendBreakdown ?? [],
+        };
+
+        const dividendPaid = {
+          total: dividendPaidInPeriod,
+        };
+
+        const totalDiterimaPerOrang = split
+          ? aggregateFeeSplitByPerson(
+              [
+                {
+                  brandName: (split.brands as { name?: string } | null)?.name ?? "Brand",
+                  netProfit: summary.operatingProfit,
+                  split,
+                },
+              ],
+              (profilesData ?? []) as Profile[],
+              { includeDividendInTotal: false }
+            )
+              .filter((p) => p.managementFeeTotal > 0)
+              .map((p) => ({
+                displayName: p.displayName,
+                profileId: p.profileId,
+                managementFeeTotal: p.managementFeeTotal,
+                totalDiterima: p.managementFeeTotal,
+                roles: p.roles
+                  .filter((r) => r.kind === "management_fee")
+                  .map((r) => ({ roleName: r.roleName, pct: r.pct, amount: r.amount })),
+              }))
+          : [];
+
+        const byRecipient = accumulateDividendAccruals(accruals, {
+          brandId: brandId || undefined,
+          fiscalYear,
+        });
+        const annualDividendAccumulation = {
+          fiscalYear,
+          totalTercatat: byRecipient.reduce((s, r) => s + r.tercatatAmount, 0),
+          totalCair: byRecipient.reduce((s, r) => s + r.cairAmount, 0),
+          byRecipient,
+        };
+
         return NextResponse.json({
           jsonrpc: "2.0",
           id,
@@ -531,6 +647,10 @@ export async function POST(request: NextRequest) {
             filter: { brandId: brandId || "all", startDate: startDate || null, endDate: endDate || null },
             summary,
             feeSplit,
+            dividendRecorded,
+            dividendPaid,
+            totalDiterimaPerOrang,
+            annualDividendAccumulation,
           }),
         });
       }
@@ -767,7 +887,16 @@ export async function POST(request: NextRequest) {
           .single();
 
         if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
-        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ bookClosing: inserted }) });
+        const { accruals: dividendAccruals } = await recordClosingDividendAccruals(
+          adminDb,
+          inserted as BookClosingRow,
+          split ?? null
+        );
+        return NextResponse.json({
+          jsonrpc: "2.0",
+          id,
+          result: toolResult({ bookClosing: inserted, dividendAccruals }),
+        });
       }
 
       case "fetch_external_income":
@@ -985,7 +1114,12 @@ export async function POST(request: NextRequest) {
         }
         const { error } = await adminDb.from("book_closings").delete().eq("id", closingId);
         if (error) return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ error: error.message }, true) });
-        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ reopenedId: closingId }) });
+        const deletedAccrualsCount = await deleteUnpaidAccrualsForClosing(adminDb, closingId);
+        return NextResponse.json({
+          jsonrpc: "2.0",
+          id,
+          result: toolResult({ reopenedId: closingId, deletedAccrualsCount }),
+        });
       }
 
       case "set_external_income_config": {
@@ -1392,6 +1526,102 @@ export async function POST(request: NextRequest) {
         }
 
         return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult({ employee: created }) });
+      }
+
+      case "list_dividend_accruals": {
+        const brandId = typeof args.brandId === "string" ? args.brandId.trim() : "";
+        const fiscalYear =
+          args.fiscalYear !== undefined && args.fiscalYear !== null
+            ? Number(args.fiscalYear)
+            : undefined;
+        if (fiscalYear !== undefined && (!Number.isInteger(fiscalYear) || fiscalYear < 2000)) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult({ error: "fiscalYear harus berupa tahun buku yang valid." }, true),
+          });
+        }
+        const statusRaw = typeof args.status === "string" ? args.status.trim() : "";
+        const status =
+          statusRaw === "tercatat" || statusRaw === "cair" ? (statusRaw as DividendAccrualStatus) : undefined;
+
+        const accruals = await listDividendAccruals(adminDb, {
+          brandId: brandId || undefined,
+          fiscalYear,
+          status,
+        });
+        const accumulationByRecipient = accumulateDividendAccruals(accruals, {
+          brandId: brandId || undefined,
+          fiscalYear,
+        });
+        return NextResponse.json({
+          jsonrpc: "2.0",
+          id,
+          result: toolResult({
+            fiscalYear: fiscalYear ?? null,
+            accruals,
+            accumulationByRecipient,
+            summary: {
+              totalTercatat: accumulationByRecipient.reduce((s, r) => s + r.tercatatAmount, 0),
+              totalCair: accumulationByRecipient.reduce((s, r) => s + r.cairAmount, 0),
+            },
+          }),
+        });
+      }
+
+      case "record_dividend_accrual": {
+        const bookClosingId = typeof args.bookClosingId === "string" ? args.bookClosingId.trim() : "";
+        if (!bookClosingId) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult({ error: "bookClosingId wajib diisi." }, true),
+          });
+        }
+        const { data: closing, error: cErr } = await adminDb
+          .from("book_closings")
+          .select("*")
+          .eq("id", bookClosingId)
+          .single();
+        if (cErr || !closing) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult({ error: cErr?.message || "Book closing tidak ditemukan." }, true),
+          });
+        }
+        const { data: splits } = await adminDb
+          .from("fee_splits")
+          .select("*")
+          .eq("brand_id", closing.brand_id)
+          .order("effective_from", { ascending: false });
+        const latestSplit = latestFeeSplitsByBrand((splits ?? []) as FeeSplitRow[])[0] ?? null;
+        const result = await recordClosingDividendAccruals(
+          adminDb,
+          closing as BookClosingRow,
+          latestSplit
+        );
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult(result) });
+      }
+
+      case "disburse_annual_dividends": {
+        const brandId = typeof args.brandId === "string" ? args.brandId.trim() : "";
+        const fiscalYear = Number(args.fiscalYear);
+        if (!brandId || !Number.isInteger(fiscalYear)) {
+          return NextResponse.json({
+            jsonrpc: "2.0",
+            id,
+            result: toolResult({ error: "brandId dan fiscalYear wajib diisi." }, true),
+          });
+        }
+        const result = await disburseAnnualDividends(adminDb, {
+          brandId,
+          fiscalYear,
+          disbursementDate: typeof args.disbursementDate === "string" ? args.disbursementDate : undefined,
+          paymentMethod: typeof args.paymentMethod === "string" ? args.paymentMethod : undefined,
+          notes: typeof args.notes === "string" ? args.notes : undefined,
+        });
+        return NextResponse.json({ jsonrpc: "2.0", id, result: toolResult(result) });
       }
 
       default:

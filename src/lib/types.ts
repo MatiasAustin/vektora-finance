@@ -263,8 +263,10 @@ export interface PersonPayoutSummary {
  */
 export function aggregateFeeSplitByPerson(
   items: { brandName: string; netProfit: number; split: FeeSplitRow }[],
-  profiles: Profile[] = []
+  profiles: Profile[] = [],
+  options: { includeDividendInTotal?: boolean } = {}
 ): PersonPayoutSummary[] {
+  const includeDividendInTotal = options.includeDividendInTotal ?? false;
   const profileById = new Map(profiles.map((p) => [p.id, p]));
   const byPerson = new Map<string, PersonPayoutSummary>();
 
@@ -296,9 +298,15 @@ export function aggregateFeeSplitByPerson(
       byPerson.set(key, entry);
     }
 
-    if (kind === "management_fee") entry.managementFeeTotal += amount;
-    else entry.dividendTotal += amount;
-    entry.totalAmount += amount;
+    if (kind === "management_fee") {
+      entry.managementFeeTotal += amount;
+      entry.totalAmount += amount;
+    } else {
+      entry.dividendTotal += amount;
+      if (includeDividendInTotal) {
+        entry.totalAmount += amount;
+      }
+    }
     entry.roles.push({ brandId, brandName, kind, roleName: cleanName, pct, amount });
   }
 
@@ -519,4 +527,87 @@ export function findClosedPeriodForDate(
     return txnDate >= start && txnDate <= c.cutoff_date;
   });
 }
+
+// ---------- Accrual Dividen per Tutup Buku (cair 1x per tahun) ----------
+export type DividendAccrualStatus = "tercatat" | "cair";
+
+export interface DividendAccrual {
+  id: string;
+  brand_id: string;
+  book_closing_id: string | null;
+  fiscal_year: number;
+  period: string;
+  start_date: string | null;
+  cutoff_date: string;
+  recipient_name: string;
+  profile_id: string | null;
+  employee_id: string | null;
+  pct_of_dividend: number;
+  amount: number;
+  status: DividendAccrualStatus;
+  paid_at: string | null;
+  payout_transaction_id: string | null;
+  notes: string | null;
+  created_at: string;
+  brands?: { name: string } | null;
+}
+
+export interface DividendAccumulationItem {
+  key: string;
+  recipientName: string;
+  profileId: string | null;
+  employeeId: string | null;
+  fiscalYear: number;
+  brandId: string;
+  tercatatAmount: number;
+  cairAmount: number;
+  totalAmount: number;
+  accrualCount: number;
+  tercatatCount: number;
+  cairCount: number;
+}
+
+export function accumulateDividendAccruals(
+  accruals: DividendAccrual[],
+  filter?: { brandId?: string; fiscalYear?: number }
+): DividendAccumulationItem[] {
+  const map = new Map<string, DividendAccumulationItem>();
+  for (const a of accruals) {
+    if (filter?.brandId && filter.brandId !== "all" && a.brand_id !== filter.brandId) continue;
+    if (filter?.fiscalYear && a.fiscal_year !== filter.fiscalYear) continue;
+    const cleanName = a.recipient_name.trim() || "Tanpa Nama";
+    const personKey = a.profile_id ? `profile:${a.profile_id}` : `name:${cleanName.toLowerCase()}`;
+    const key = `${a.brand_id}:${a.fiscal_year}:${personKey}`;
+    let entry = map.get(key);
+    if (!entry) {
+      entry = {
+        key,
+        recipientName: cleanName,
+        profileId: a.profile_id ?? null,
+        employeeId: a.employee_id ?? null,
+        fiscalYear: a.fiscal_year,
+        brandId: a.brand_id,
+        tercatatAmount: 0,
+        cairAmount: 0,
+        totalAmount: 0,
+        accrualCount: 0,
+        tercatatCount: 0,
+        cairCount: 0,
+      };
+      map.set(key, entry);
+    }
+    const amt = Number(a.amount) || 0;
+    entry.totalAmount += amt;
+    entry.accrualCount += 1;
+    if (a.status === "cair") {
+      entry.cairAmount += amt;
+      entry.cairCount += 1;
+    } else {
+      entry.tercatatAmount += amt;
+      entry.tercatatCount += 1;
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => b.totalAmount - a.totalAmount);
+}
+
 

@@ -109,12 +109,15 @@ export function getPeriodRange(
           label: "Tutup Buku · Belum ada data",
         };
       }
+      const start =
+        closing.start_date ||
+        (/^\d{4}-\d{2}$/.test(closing.period) ? `${closing.period}-01` : closing.cutoff_date);
       return {
-        start: `${closing.period}-01`,
+        start,
         end: closing.cutoff_date,
-        label: `Tutup Buku · ${closing.brands?.name ?? "Brand"} ${closing.period} (s.d. ${formatDateID(
-          closing.cutoff_date
-        )})`,
+        label: `Tutup Buku · ${closing.brands?.name ?? "Brand"} · ${closing.period} (${formatDateID(
+          start
+        )} – ${formatDateID(closing.cutoff_date)})`,
         closing,
       };
     }

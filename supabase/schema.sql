@@ -543,11 +543,12 @@ drop policy if exists "app_settings_admin_mgmt_update" on public.app_settings;
 create policy "app_settings_admin_mgmt_update" on public.app_settings
   for update using (public.current_user_role() in ('admin', 'management'));
 
--- ---------- Tutup Buku Bulanan (book_closings) ----------
+-- ---------- Tutup Buku Fleksibel (book_closings) ----------
 create table if not exists public.book_closings (
   id uuid primary key default gen_random_uuid(),
   brand_id uuid not null references public.brands(id) on delete cascade,
-  period text not null check (period ~ '^\d{4}-\d{2}$'),
+  period text not null,
+  start_date date not null,
   cutoff_date date not null,
   income numeric(18,2) not null default 0,
   expense numeric(18,2) not null default 0,
@@ -564,10 +565,9 @@ create table if not exists public.book_closings (
   notes text,
   closed_at timestamptz not null default now(),
   closed_by uuid references auth.users(id) on delete set null,
-  closed_by_name text,
-  unique (brand_id, period)
+  closed_by_name text
 );
-create index if not exists idx_book_closings_brand_period on public.book_closings (brand_id, period desc);
+create index if not exists idx_book_closings_brand_dates on public.book_closings (brand_id, cutoff_date desc, start_date desc);
 alter table public.book_closings enable row level security;
 drop policy if exists "book_closings read" on public.book_closings;
 create policy "book_closings read" on public.book_closings
@@ -588,17 +588,17 @@ begin
   target_brand := coalesce(NEW.brand_id, OLD.brand_id);
   target_date := coalesce(NEW.txn_date, OLD.txn_date);
 
-  select period, cutoff_date
+  select period, start_date, cutoff_date
     into closed_rec
   from public.book_closings
   where brand_id = target_brand
-    and period = to_char(target_date, 'YYYY-MM')
+    and target_date >= coalesce(start_date, to_date(period || '-01', 'YYYY-MM-DD'))
     and target_date <= cutoff_date
   limit 1;
 
   if found then
-    raise exception 'Periode % sudah tutup buku (cut-off %). Transaksi tidak dapat diubah.',
-      closed_rec.period, closed_rec.cutoff_date;
+    raise exception 'Periode % (% s.d. %) sudah tutup buku. Transaksi tidak dapat diubah.',
+      closed_rec.period, closed_rec.start_date, closed_rec.cutoff_date;
   end if;
 
   if TG_OP = 'DELETE' then

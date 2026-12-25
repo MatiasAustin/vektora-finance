@@ -1,13 +1,14 @@
 -- ============================================================
--- VEKTORA FINANCE — Tutup Buku Bulanan (book_closings)
--- Menyimpan snapshot permanen per brand & periode (YYYY-MM)
--- dan mengunci transaksi pada periode + cut-off yang sudah ditutup.
+-- VEKTORA FINANCE — Tutup Buku Fleksibel (book_closings)
+-- Menyimpan snapshot permanen per brand & rentang tanggal
+-- (start_date s.d. cutoff_date) dan mengunci transaksi di rentang tersebut.
 -- ============================================================
 
 create table if not exists public.book_closings (
   id uuid primary key default gen_random_uuid(),
   brand_id uuid not null references public.brands(id) on delete cascade,
-  period text not null check (period ~ '^\d{4}-\d{2}$'),
+  period text not null,
+  start_date date not null,
   cutoff_date date not null,
   income numeric(18,2) not null default 0,
   expense numeric(18,2) not null default 0,
@@ -24,12 +25,11 @@ create table if not exists public.book_closings (
   notes text,
   closed_at timestamptz not null default now(),
   closed_by uuid references auth.users(id) on delete set null,
-  closed_by_name text,
-  unique (brand_id, period)
+  closed_by_name text
 );
 
-create index if not exists idx_book_closings_brand_period
-  on public.book_closings (brand_id, period desc);
+create index if not exists idx_book_closings_brand_dates
+  on public.book_closings (brand_id, cutoff_date desc, start_date desc);
 
 alter table public.book_closings enable row level security;
 
@@ -42,7 +42,7 @@ create policy "book_closings write" on public.book_closings
   for all using (public.current_user_role() in ('admin', 'management'));
 
 -- Trigger pengunci di level database: tolak INSERT / UPDATE / DELETE pada
--- public.transactions jika tanggal transaksi masuk ke periode tutup buku.
+-- public.transactions jika tanggal transaksi masuk ke rentang tutup buku.
 create or replace function public.prevent_closed_period_transaction()
 returns trigger
 language plpgsql
@@ -55,17 +55,17 @@ begin
   target_brand := coalesce(NEW.brand_id, OLD.brand_id);
   target_date := coalesce(NEW.txn_date, OLD.txn_date);
 
-  select period, cutoff_date
+  select period, start_date, cutoff_date
     into closed_rec
   from public.book_closings
   where brand_id = target_brand
-    and period = to_char(target_date, 'YYYY-MM')
+    and target_date >= coalesce(start_date, to_date(period || '-01', 'YYYY-MM-DD'))
     and target_date <= cutoff_date
   limit 1;
 
   if found then
-    raise exception 'Periode % sudah tutup buku (cut-off %). Transaksi tidak dapat diubah.',
-      closed_rec.period, closed_rec.cutoff_date;
+    raise exception 'Periode % (% s.d. %) sudah tutup buku. Transaksi tidak dapat diubah.',
+      closed_rec.period, closed_rec.start_date, closed_rec.cutoff_date;
   end if;
 
   if TG_OP = 'DELETE' then

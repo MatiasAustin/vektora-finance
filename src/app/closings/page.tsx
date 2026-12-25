@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import {
   computeFeeSplit,
-  findClosedPeriodForDate,
   latestFeeSplitsByBrand,
   opexFromPayslips,
   managementFeeFromPayslips,
@@ -21,13 +20,23 @@ import { canEdit, canManageTeam, canViewOperations, useAuth } from "@/lib/auth";
 import { useBrandsChannels } from "@/lib/useData";
 import { toJakartaDateString } from "@/lib/whereisit";
 
-function lastDayOfMonth(period: string): string {
-  const [y, m] = period.split("-").map(Number);
-  if (!y || !m) return toJakartaDateString();
-  const d = new Date(y, m, 0);
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${d.getFullYear()}-${mm}-${dd}`;
+function addDays(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return isoDate;
+  d.setDate(d.getDate() + days);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function monthsBetween(startDate: string, endDate: string): Set<string> {
+  const res = new Set<string>();
+  if (!startDate || !endDate || startDate > endDate) return res;
+  const cur = new Date(`${startDate.slice(0, 7)}-01T00:00:00`);
+  const end = new Date(`${endDate.slice(0, 7)}-01T00:00:00`);
+  while (cur <= end) {
+    res.add(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}`);
+    cur.setMonth(cur.getMonth() + 1);
+  }
+  return res;
 }
 
 export default function ClosingsPage() {
@@ -46,10 +55,11 @@ export default function ClosingsPage() {
   const [msg, setMsg] = useState("");
   const [msgTone, setMsgTone] = useState<"info" | "error">("info");
 
-  const defaultPeriod = toJakartaDateString().slice(0, 7);
+  const today = toJakartaDateString();
   const [formBrandId, setFormBrandId] = useState("");
-  const [formPeriod, setFormPeriod] = useState(defaultPeriod);
-  const [formCutoff, setFormCutoff] = useState(() => lastDayOfMonth(defaultPeriod));
+  const [formStartDate, setFormStartDate] = useState(() => `${today.slice(0, 7)}-01`);
+  const [formCutoff, setFormCutoff] = useState(today);
+  const [formLabel, setFormLabel] = useState("");
   const [formNotes, setFormNotes] = useState("");
 
   useEffect(() => {
@@ -65,7 +75,7 @@ export default function ClosingsPage() {
       return;
     }
     const [c, t, f, p] = await Promise.all([
-      sb.from("book_closings").select("*, brands(name)").order("period", { ascending: false }),
+      sb.from("book_closings").select("*, brands(name)").order("cutoff_date", { ascending: false }),
       sb.from("transactions").select("*").order("txn_date", { ascending: false }).limit(5000),
       sb.from("fee_splits").select("*").order("effective_from", { ascending: false }),
       sb
@@ -89,54 +99,84 @@ export default function ClosingsPage() {
     load();
   }, [load]);
 
-  const alreadyClosed = useMemo(
-    () => closings.find((c) => c.brand_id === formBrandId && c.period === formPeriod),
-    [closings, formBrandId, formPeriod]
-  );
+  // Jika brand dipilih & sudah pernah tutup buku sebelumnya, sarankan start_date = cutoff terakhir + 1 hari
+  useEffect(() => {
+    if (!formBrandId || !closings.length) return;
+    const latestForBrand = closings
+      .filter((c) => c.brand_id === formBrandId)
+      .sort((a, b) => (b.cutoff_date > a.cutoff_date ? 1 : -1))[0];
+    if (latestForBrand) {
+      const nextStart = addDays(latestForBrand.cutoff_date, 1);
+      setFormStartDate(nextStart);
+    }
+  }, [formBrandId, closings]);
 
-  // Hitung preview snapshot untuk brand + periode + cut-off yang dipilih
+  const overlappingClosing = useMemo(() => {
+    if (!formBrandId || !formStartDate || !formCutoff || formStartDate > formCutoff) return undefined;
+    return closings.find((c) => {
+      if (c.brand_id !== formBrandId) return false;
+      const cStart =
+        c.start_date || (/^\d{4}-\d{2}$/.test(c.period) ? `${c.period}-01` : c.cutoff_date);
+      return formStartDate <= c.cutoff_date && formCutoff >= cStart;
+    });
+  }, [closings, formBrandId, formStartDate, formCutoff]);
+
+  const invalidRange = Boolean(formStartDate && formCutoff && formStartDate > formCutoff);
+
+  const effectiveLabel = useMemo(() => {
+    if (formLabel.trim()) return formLabel.trim();
+    if (formStartDate && formCutoff) {
+      return `${formatDateID(formStartDate)} – ${formatDateID(formCutoff)}`;
+    }
+    return "Tutup Buku";
+  }, [formLabel, formStartDate, formCutoff]);
+
+  // Hitung preview snapshot untuk brand + rentang tanggal [formStartDate, formCutoff]
   const preview = useMemo(() => {
-    if (!formBrandId || !formPeriod) return null;
+    if (!formBrandId || !formStartDate || !formCutoff || formStartDate > formCutoff) return null;
     const periodTxns = txns.filter(
       (t) =>
         t.brand_id === formBrandId &&
-        t.txn_date.slice(0, 7) === formPeriod &&
-        (!formCutoff || t.txn_date <= formCutoff)
+        t.txn_date >= formStartDate &&
+        t.txn_date <= formCutoff
     );
     const sum = summarize(periodTxns);
     const split = feeSplits.find((f) => f.brand_id === formBrandId);
     const fee = split ? computeFeeSplit(sum.operatingProfit, split) : null;
 
+    const coveredMonths = monthsBetween(formStartDate, formCutoff);
     const periodSlips = payslips.filter(
       (s) =>
-        s.payroll_periods?.period === formPeriod &&
+        s.payroll_periods?.period &&
+        coveredMonths.has(s.payroll_periods.period) &&
         (s.payroll_periods?.brand_id === formBrandId || s.employees?.brand_id === formBrandId)
     );
     const payrollTotal = opexFromPayslips(periodSlips) + managementFeeFromPayslips(periodSlips);
 
-    const feeSnapshot: BookClosingFeeSnapshot = split && fee
-      ? {
-          dividend_pct: split.dividend_pct,
-          management_fee_pct: split.management_fee_pct,
-          retained_pct: split.retained_pct,
-          dividendBreakdown: fee.dividendBreakdown.map((d) => ({
-            name: d.name,
-            amount: d.amount,
-            pct: d.pct,
-          })),
-          feeBreakdown: fee.feeBreakdown.map((m) => ({
-            name: m.name,
-            amount: m.amount,
-            pct: m.pct,
-          })),
-        }
-      : {
-          dividend_pct: 0,
-          management_fee_pct: 0,
-          retained_pct: 100,
-          dividendBreakdown: [],
-          feeBreakdown: [],
-        };
+    const feeSnapshot: BookClosingFeeSnapshot =
+      split && fee
+        ? {
+            dividend_pct: split.dividend_pct,
+            management_fee_pct: split.management_fee_pct,
+            retained_pct: split.retained_pct,
+            dividendBreakdown: fee.dividendBreakdown.map((d) => ({
+              name: d.name,
+              amount: d.amount,
+              pct: d.pct,
+            })),
+            feeBreakdown: fee.feeBreakdown.map((m) => ({
+              name: m.name,
+              amount: m.amount,
+              pct: m.pct,
+            })),
+          }
+        : {
+            dividend_pct: 0,
+            management_fee_pct: 0,
+            retained_pct: 100,
+            dividendBreakdown: [],
+            feeBreakdown: [],
+          };
 
     return {
       txnCount: periodTxns.length,
@@ -147,18 +187,20 @@ export default function ClosingsPage() {
       payrollTotal,
       feeSnapshot,
     };
-  }, [formBrandId, formPeriod, formCutoff, txns, feeSplits, payslips]);
+  }, [formBrandId, formStartDate, formCutoff, txns, feeSplits, payslips]);
 
   async function handleCloseBook(e: React.FormEvent) {
     e.preventDefault();
-    if (!editable || !formBrandId || !formPeriod || !preview || alreadyClosed) return;
+    if (!editable || !formBrandId || !preview || overlappingClosing || invalidRange) return;
     const sb = getSupabase();
     if (!sb) return;
 
     const brandName = brands.find((b) => b.id === formBrandId)?.name ?? "Brand";
     if (
       !confirm(
-        `Kunci & Tutup Buku periode ${formPeriod} (cut-off ${formatDateID(formCutoff)}) untuk ${brandName}?\n\nSetelah ditutup, transaksi pada periode ini tidak bisa diubah dan angka snapshot (fee, dividen, laba ditahan, kas) tetap terkunci walau ada income baru.`
+        `Kunci & Tutup Buku "${effectiveLabel}" (${formatDateID(formStartDate)} – ${formatDateID(
+          formCutoff
+        )}) untuk ${brandName}?\n\nSetelah ditutup, transaksi di rentang tanggal ini tidak bisa diubah dan angka snapshot (fee, dividen, laba ditahan, kas) tetap terkunci walau ada income baru.`
       )
     ) {
       return;
@@ -168,7 +210,8 @@ export default function ClosingsPage() {
     setMsg("");
     const { error } = await sb.from("book_closings").insert({
       brand_id: formBrandId,
-      period: formPeriod,
+      period: effectiveLabel,
+      start_date: formStartDate,
       cutoff_date: formCutoff,
       income: preview.sum.income,
       expense: preview.sum.expense,
@@ -193,9 +236,10 @@ export default function ClosingsPage() {
       setMsg("Gagal tutup buku: " + error.message);
       return;
     }
+    setFormLabel("");
     setFormNotes("");
     setMsgTone("info");
-    setMsg(`Tutup buku periode ${formPeriod} untuk ${brandName} berhasil dikunci.`);
+    setMsg(`Tutup buku "${effectiveLabel}" untuk ${brandName} berhasil dikunci.`);
     load();
   }
 
@@ -206,7 +250,7 @@ export default function ClosingsPage() {
     const brandName = c.brands?.name ?? "Brand";
     if (
       !confirm(
-        `Buka kembali periode ${c.period} untuk ${brandName}?\n\nSnapshot tutup buku akan dihapus dan transaksi pada periode ini bisa diubah kembali.`
+        `Buka kembali tutup buku "${c.period}" untuk ${brandName}?\n\nSnapshot tutup buku akan dihapus dan transaksi pada rentang tanggal ini bisa diubah kembali.`
       )
     ) {
       return;
@@ -214,23 +258,17 @@ export default function ClosingsPage() {
     const { error } = await sb.from("book_closings").delete().eq("id", c.id);
     if (error) {
       setMsgTone("error");
-      setMsg("Gagal membuka kembali periode: " + error.message);
+      setMsg("Gagal membuka kembali tutup buku: " + error.message);
       return;
     }
     setMsgTone("info");
-    setMsg(`Periode ${c.period} (${brandName}) dibuka kembali.`);
+    setMsg(`Tutup buku "${c.period}" (${brandName}) dibuka kembali.`);
     load();
   }
 
   const visibleClosings = useMemo(
     () => closings.filter((c) => filterBrandId === "all" || c.brand_id === filterBrandId),
     [closings, filterBrandId]
-  );
-
-  // Cek apakah ada contoh transaksi di formCutoff yang sudah terkunci
-  const cutoffLockWarning = useMemo(
-    () => findClosedPeriodForDate(closings, formBrandId, formCutoff),
-    [closings, formBrandId, formCutoff]
   );
 
   if (!isSupabaseConfigured) return <EmptySupabase />;
@@ -241,10 +279,10 @@ export default function ClosingsPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-bold text-white sm:text-lg">Tutup Buku Bulanan (Period Closing)</h2>
+          <h2 className="text-base font-bold text-white sm:text-lg">Tutup Buku (Period Closing)</h2>
           <p className="text-xs text-blue-200/75">
-            Kunci periode akuntansi dan simpan snapshot permanen gaji/fee, dividen, laba ditahan, &amp; kas agar tidak
-            berubah bila ada income baru.
+            Tutup buku dengan rentang tanggal fleksibel (mis. akhir Oktober s.d. awal Desember) dan simpan snapshot
+            permanen gaji/fee, dividen, laba ditahan, &amp; kas.
           </p>
         </div>
         <BrandSelect brands={brands} value={filterBrandId} onChange={setFilterBrandId} />
@@ -264,12 +302,11 @@ export default function ClosingsPage() {
         </Card>
       )}
 
-      {/* Form Tutup Buku Baru */}
       {editable && (
         <Card className="p-4 sm:p-5">
-          <h3 className="text-sm font-bold text-white">Buat Snapshot &amp; Kunci Periode Baru</h3>
+          <h3 className="text-sm font-bold text-white">Buat Snapshot &amp; Kunci Tutup Buku</h3>
           <form onSubmit={handleCloseBook} className="mt-3.5 space-y-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
               <label className="text-xs text-blue-200/80">
                 Brand
                 <select
@@ -287,22 +324,18 @@ export default function ClosingsPage() {
               </label>
 
               <label className="text-xs text-blue-200/80">
-                Periode (YYYY-MM)
+                Dari Tanggal
                 <input
-                  type="month"
-                  value={formPeriod}
-                  onChange={(e) => {
-                    const nextP = e.target.value;
-                    setFormPeriod(nextP);
-                    if (nextP) setFormCutoff(lastDayOfMonth(nextP));
-                  }}
+                  type="date"
+                  value={formStartDate}
+                  onChange={(e) => setFormStartDate(e.target.value)}
                   className="mt-1 w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs text-white"
                   required
                 />
               </label>
 
               <label className="text-xs text-blue-200/80">
-                Tanggal Cut-off
+                Sampai Tanggal (Cut-off)
                 <input
                   type="date"
                   value={formCutoff}
@@ -313,41 +346,59 @@ export default function ClosingsPage() {
               </label>
 
               <label className="text-xs text-blue-200/80">
-                Catatan Tutup Buku
+                Nama / Label Tutup Buku
+                <input
+                  value={formLabel}
+                  onChange={(e) => setFormLabel(e.target.value)}
+                  placeholder="Mis. Tutup Buku Nov–Des 2026"
+                  className="mt-1 w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs text-white"
+                />
+              </label>
+
+              <label className="text-xs text-blue-200/80">
+                Catatan (opsional)
                 <input
                   value={formNotes}
                   onChange={(e) => setFormNotes(e.target.value)}
-                  placeholder="Mis. Tutup buku selesai, cocok mutasi bank"
+                  placeholder="Cocok dengan mutasi bank"
                   className="mt-1 w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs text-white"
                 />
               </label>
             </div>
 
-            {alreadyClosed && (
-              <div className="rounded-2xl border border-amber-400/30 bg-amber-950/40 px-3.5 py-2.5 text-xs text-amber-200">
-                Periode <b>{alreadyClosed.period}</b> untuk brand ini sudah tutup buku (cut-off{" "}
-                {formatDateID(alreadyClosed.cutoff_date)}).
+            {invalidRange && (
+              <div className="rounded-2xl border border-rose-400/30 bg-rose-950/40 px-3.5 py-2.5 text-xs text-rose-200">
+                &quot;Dari Tanggal&quot; tidak boleh lebih besar daripada &quot;Sampai Tanggal (Cut-off)&quot;.
               </div>
             )}
 
-            {!alreadyClosed && cutoffLockWarning && (
+            {overlappingClosing && (
               <div className="rounded-2xl border border-amber-400/30 bg-amber-950/40 px-3.5 py-2.5 text-xs text-amber-200">
-                Tanggal cut-off masuk dalam periode yang sudah dikunci.
+                Rentang tanggal bertabrakan dengan tutup buku <b>{overlappingClosing.period}</b> (
+                {formatDateID(
+                  overlappingClosing.start_date ||
+                    (/^\d{4}-\d{2}$/.test(overlappingClosing.period)
+                      ? `${overlappingClosing.period}-01`
+                      : overlappingClosing.cutoff_date)
+                )}{" "}
+                – {formatDateID(overlappingClosing.cutoff_date)}). Sesuaikan &quot;Dari Tanggal&quot; agar tidak
+                tumpang tindih.
               </div>
             )}
 
             {preview && (
-              <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3.5 space-y-3">
+              <div className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.03] p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-bold text-blue-200">
-                    Preview Snapshot ({preview.txnCount} transaksi s.d. {formatDateID(formCutoff)})
+                    Preview Snapshot ({preview.txnCount} transaksi · {formatDateID(formStartDate)} –{" "}
+                    {formatDateID(formCutoff)})
                   </p>
                   <button
                     type="submit"
-                    disabled={saving || Boolean(alreadyClosed)}
+                    disabled={saving || Boolean(overlappingClosing) || invalidRange}
                     className="rounded-xl bg-gradient-to-r from-emerald-500 to-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-lg shadow-emerald-600/25 hover:from-emerald-400 hover:to-emerald-500 disabled:opacity-50"
                   >
-                    {saving ? "Mengunci…" : "Kunci & Tutup Buku Periode Ini"}
+                    {saving ? "Mengunci…" : "Kunci & Tutup Buku"}
                   </button>
                 </div>
 
@@ -358,7 +409,7 @@ export default function ClosingsPage() {
                   <StatCard label="Kas Bersih" value={formatIDR(preview.sum.net)} />
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
+                <div className="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-4">
                   <div className="rounded-xl border border-white/10 bg-white/[0.03] p-2.5">
                     <p className="text-[10px] text-blue-200/70">Dividen ({preview.feeSnapshot.dividend_pct}%)</p>
                     <p className="mt-0.5 font-bold text-white">{formatIDR(preview.dividendAmount)}</p>
@@ -386,9 +437,8 @@ export default function ClosingsPage() {
         </Card>
       )}
 
-      {/* Arsip Tutup Buku */}
       <div className="space-y-3">
-        <h3 className="text-sm font-bold text-white">Arsip Periode Tutup Buku ({visibleClosings.length})</h3>
+        <h3 className="text-sm font-bold text-white">Arsip Tutup Buku ({visibleClosings.length})</h3>
         {visibleClosings.length === 0 ? (
           <Card className="p-6 text-center text-xs text-slate-400">
             Belum ada periode yang ditutup buku.
@@ -396,8 +446,10 @@ export default function ClosingsPage() {
         ) : (
           visibleClosings.map((c) => {
             const snap = (c.fee_split_snapshot || {}) as Partial<BookClosingFeeSnapshot>;
+            const start =
+              c.start_date || (/^\d{4}-\d{2}$/.test(c.period) ? `${c.period}-01` : c.cutoff_date);
             return (
-              <Card key={c.id} className="p-4 sm:p-5 space-y-3">
+              <Card key={c.id} className="space-y-3 p-4 sm:p-5">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -405,9 +457,11 @@ export default function ClosingsPage() {
                         🔒 Terkunci
                       </span>
                       <h4 className="text-sm font-bold text-white">
-                        {c.brands?.name ?? "Brand"} · Periode {c.period}
+                        {c.brands?.name ?? "Brand"} · {c.period}
                       </h4>
-                      <span className="text-[11px] text-slate-400">Cut-off: {formatDateID(c.cutoff_date)}</span>
+                      <span className="text-[11px] text-slate-300">
+                        ({formatDateID(start)} – {formatDateID(c.cutoff_date)})
+                      </span>
                     </div>
                     <p className="mt-1 text-[11px] text-slate-400">
                       Ditutup oleh {c.closed_by_name ?? "Admin"} pada {formatDateID(c.closed_at)}
@@ -445,7 +499,7 @@ export default function ClosingsPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 text-xs">
+                <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-3">
                   <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-3">
                     <p className="font-semibold text-blue-200">
                       Dividen ({snap.dividend_pct ?? 0}%): {formatIDR(c.dividend_amount)}

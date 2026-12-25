@@ -143,11 +143,17 @@ export function PeriodFilterBar({
                     onChange={(e) => onChange({ ...value, closingId: e.target.value })}
                     className="rounded-xl border border-white/15 bg-slate-900 px-2.5 py-1 text-xs text-white"
                   >
-                    {scopedClosings.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.brands?.name ?? "Brand"} · {c.period} (cut-off {formatDateID(c.cutoff_date)})
-                      </option>
-                    ))}
+                    {scopedClosings.map((c) => {
+                      const start =
+                        c.start_date ||
+                        (/^\d{4}-\d{2}$/.test(c.period) ? `${c.period}-01` : c.cutoff_date);
+                      return (
+                        <option key={c.id} value={c.id}>
+                          {c.brands?.name ?? "Brand"} · {c.period} ({formatDateID(start)} –{" "}
+                          {formatDateID(c.cutoff_date)})
+                        </option>
+                      );
+                    })}
                   </select>
                 </label>
               ) : (

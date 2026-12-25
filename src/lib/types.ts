@@ -469,8 +469,9 @@ export interface BookClosingFeeSnapshot {
 export interface BookClosingRow {
   id: string;
   brand_id: string;
-  period: string; // YYYY-MM
-  cutoff_date: string; // YYYY-MM-DD
+  period: string; // Label periode, mis. "Nov–Des 2026" atau "2026-11"
+  start_date?: string | null; // YYYY-MM-DD (rentang mulai tutup buku)
+  cutoff_date: string; // YYYY-MM-DD (rentang akhir / cut-off tutup buku)
   income: number;
   expense: number;
   debt_paid: number;
@@ -490,16 +491,19 @@ export interface BookClosingRow {
   brands?: { name: string } | null;
 }
 
-/** Cek apakah tanggal transaksi (YYYY-MM-DD) masuk ke periode yang sudah tutup buku. */
+/** Cek apakah tanggal transaksi (YYYY-MM-DD) masuk ke rentang yang sudah tutup buku. */
 export function findClosedPeriodForDate(
   closings: BookClosingRow[],
   brandId: string,
   txnDate: string
 ): BookClosingRow | undefined {
-  if (!brandId || !txnDate || txnDate.length < 7) return undefined;
-  const period = txnDate.slice(0, 7);
-  return closings.find(
-    (c) => c.brand_id === brandId && c.period === period && txnDate <= c.cutoff_date
-  );
+  if (!brandId || !txnDate || txnDate.length < 10) return undefined;
+  return closings.find((c) => {
+    if (c.brand_id !== brandId) return false;
+    const start =
+      c.start_date ||
+      (/^\d{4}-\d{2}$/.test(c.period) ? `${c.period}-01` : c.cutoff_date);
+    return txnDate >= start && txnDate <= c.cutoff_date;
+  });
 }
 

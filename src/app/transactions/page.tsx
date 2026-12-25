@@ -37,6 +37,8 @@ const EXPENSE_CATEGORIES = [
   "Logistik & Pengiriman",
   "Marketing & Iklan",
   "Hosting & Langganan",
+  "Management Fee",
+  "Dividen",
   "Lainnya",
 ];
 

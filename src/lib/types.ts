@@ -117,10 +117,23 @@ export function countedAmount(t: { kind: TransactionKind; amount: number; paymen
   return t.amount;
 }
 
-export function isProfitDistribution(t: { kind: TransactionKind; category?: string | null }): boolean {
+export function isProfitDistribution(t: {
+  kind: TransactionKind;
+  category?: string | null;
+  description?: string | null;
+  ref?: string | null;
+}): boolean {
   if (t.kind !== "expense") return false;
   const cat = (t.category ?? "").trim().toLowerCase();
-  return cat === "management fee" || cat === "dividen";
+  if (cat === "management fee" || cat === "dividen") return true;
+  const ref = (t.ref ?? "").trim().toUpperCase();
+  if (ref.startsWith("MFEE|") || ref.startsWith("DIV|")) return true;
+  // Fallback untuk transfer manual yang terlanjur memakai kategori Operasional/Lainnya
+  if (!cat || cat === "operasional" || cat === "lainnya") {
+    const desc = (t.description ?? "").toLowerCase();
+    if (/\b(management\s*fee|mgmt\s*fee|dividen)\b/.test(desc)) return true;
+  }
+  return false;
 }
 
 /**

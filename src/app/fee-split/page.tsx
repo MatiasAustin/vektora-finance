@@ -12,6 +12,7 @@ import {
   createDefaultPeriodFilter,
   filterTransactionsByPeriod,
   getPeriodRange,
+  resolveSelectedClosing,
   type PeriodFilterState,
 } from "@/lib/period";
 import { canEdit, canEditFeeSplit, canViewOperations, ROLE_LABELS, useAuth } from "@/lib/auth";
@@ -258,18 +259,75 @@ export default function FeeSplitPage() {
   // Total Management Fee yang sudah dibayar per (brand_id, personKey)
   const paidFeeByBrandPerson = useMemo(() => {
     const m = new Map<string, number>();
-    for (const t of periodTxns) {
-      if (
-        t.kind === "expense" &&
-        t.payment_status === "sudah_dibayar" &&
-        t.ref?.startsWith("MFEE|")
-      ) {
-        const key = `${t.brand_id}|${t.ref.slice(5)}`;
-        m.set(key, (m.get(key) ?? 0) + t.amount);
+
+    function isMgmtFeeExpense(t: TransactionRow): boolean {
+      if (t.kind !== "expense" || t.payment_status !== "sudah_dibayar" || t.liability_id) return false;
+      const cat = (t.category ?? "").trim().toLowerCase();
+      if (cat === "management fee") return true;
+      if (cat === "dividen") return false;
+      const ref = (t.ref ?? "").trim().toUpperCase();
+      if (ref.startsWith("MFEE|")) return true;
+      if (ref.startsWith("DIV|")) return false;
+      return /\b(management\s*fee|mgmt\s*fee)\b/i.test(t.description ?? "");
+    }
+
+    function resolvePersonKey(t: TransactionRow): string | null {
+      if (t.ref?.startsWith("MFEE|")) return t.ref.slice(5);
+      const desc = (t.description ?? "").trim();
+      const afterColon = desc.includes(":") ? desc.split(":").slice(1).join(":").trim() : desc;
+      const nameOnly = afterColon.split("(")[0].trim().toLowerCase();
+      for (const p of perPersonTotals) {
+        const disp = p.displayName.trim().toLowerCase();
+        if (nameOnly && (disp === nameOnly || disp.includes(`(${nameOnly})`) || nameOnly.includes(disp))) {
+          return p.key;
+        }
+        if (p.roles.some((r) => r.roleName.trim().toLowerCase() === afterColon.toLowerCase())) {
+          return p.key;
+        }
+      }
+      return null;
+    }
+
+    let sourceTxns = periodTxns;
+    if (periodFilter.mode === "closing") {
+      const selectedClosing = resolveSelectedClosing(periodFilter, closings, brandId);
+      if (selectedClosing) {
+        const brandClosingsAsc = closings
+          .filter((c) => c.brand_id === selectedClosing.brand_id)
+          .slice()
+          .sort((a, b) => a.cutoff_date.localeCompare(b.cutoff_date));
+        const idx = brandClosingsAsc.findIndex((c) => c.id === selectedClosing.id);
+        const nextClosing = idx >= 0 && idx + 1 < brandClosingsAsc.length ? brandClosingsAsc[idx + 1] : null;
+        const hasPrevClosing = idx > 0;
+        const start =
+          selectedClosing.start_date ||
+          (/^\d{4}-\d{2}$/.test(selectedClosing.period)
+            ? `${selectedClosing.period}-01`
+            : selectedClosing.cutoff_date);
+
+        sourceTxns = txns.filter((t) => {
+          if (t.brand_id !== selectedClosing.brand_id) return false;
+          if (!isMgmtFeeExpense(t)) return false;
+          if (t.txn_date > selectedClosing.cutoff_date) {
+            return !nextClosing || t.txn_date <= nextClosing.cutoff_date;
+          }
+          if (!hasPrevClosing && t.txn_date >= start && t.txn_date <= selectedClosing.cutoff_date) {
+            return true;
+          }
+          return false;
+        });
       }
     }
+
+    for (const t of sourceTxns) {
+      if (!isMgmtFeeExpense(t)) continue;
+      const pKey = resolvePersonKey(t);
+      if (!pKey) continue;
+      const key = `${t.brand_id}|${pKey}`;
+      m.set(key, (m.get(key) ?? 0) + t.amount);
+    }
     return m;
-  }, [periodTxns]);
+  }, [periodTxns, periodFilter, closings, brandId, txns, perPersonTotals]);
 
   function getPersonFeeStatus(p: PersonPayoutSummary) {
     const byBrand = new Map<string, { brandId: string; brandName: string; amount: number; roles: string[] }>();
@@ -878,9 +936,7 @@ export default function FeeSplitPage() {
                           >
                             {payingKey === p.key
                               ? "Memproses…"
-                              : feeStatus.alreadyPaid > 0
-                              ? `✓ Paid (${formatIDR(feeStatus.remaining)})`
-                              : "✓ Paid"}
+                              : `Tandai Paid (${formatIDR(feeStatus.remaining)})`}
                           </button>
                         )}
                         {editable && (

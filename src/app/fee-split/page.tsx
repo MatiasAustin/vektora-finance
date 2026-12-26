@@ -3,8 +3,25 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
-import { accumulateDividendAccruals, aggregateFeeSplitByPerson, computeFeeSplit, latestFeeSplitsByBrand, summarize } from "@/lib/types";
-import type { BookClosingRow, Brand, DividendAccrual, DividendPayout, FeeSplitRow, PersonPayoutSummary, Profile, TransactionRow } from "@/lib/types";
+import {
+  accumulateDividendAccruals,
+  aggregateFeeSplitByPerson,
+  computeFeeSplit,
+  findClosedPeriodForDate,
+  latestFeeSplitsByBrand,
+  summarize,
+} from "@/lib/types";
+import type {
+  BookClosingFeeSnapshot,
+  BookClosingRow,
+  Brand,
+  DividendAccrual,
+  DividendPayout,
+  FeeSplitRow,
+  PersonPayoutSummary,
+  Profile,
+  TransactionRow,
+} from "@/lib/types";
 import { formatDateID, formatIDR, printWithTitle } from "@/lib/format";
 import { AccessDenied, BrandSelect, Card, EmptySupabase, ReadOnlyNotice } from "@/components/ui";
 import { PeriodFilterBar } from "@/components/PeriodFilterBar";
@@ -248,13 +265,131 @@ export default function FeeSplitPage() {
   );
 
   const perPersonTotals = useMemo(() => {
+    const profileById = new Map(profiles.map((p) => [p.id, p]));
+
+    function resolveSnapshotProfileId(roleName: string, sp: FeeSplitRow): string | null {
+      const clean = roleName.trim().toLowerCase();
+      const matched = (sp.management_fee_recipients ?? []).find(
+        (r) => r.name.trim().toLowerCase() === clean
+      );
+      if (matched?.profile_id) return matched.profile_id;
+
+      // Historical role mapping (e.g. Operasional 1 = Dirut/Matias, Operasional 2 = DirOps/Januar)
+      if (clean === "operasional 1") {
+        const dirut = (sp.management_fee_recipients ?? []).find((r) =>
+          r.name.toLowerCase().includes("direktur utama")
+        );
+        if (dirut?.profile_id) return dirut.profile_id;
+      }
+      if (clean === "operasional 2") {
+        const dirops = (sp.management_fee_recipients ?? []).find((r) =>
+          r.name.toLowerCase().includes("direktur operasional")
+        );
+        if (dirops?.profile_id) return dirops.profile_id;
+      }
+
+      for (const p of profiles) {
+        const firstName = (p.full_name ?? "").trim().toLowerCase().split(" ")[0];
+        if (firstName && firstName.length >= 3 && clean.includes(firstName)) {
+          return p.id;
+        }
+      }
+      return null;
+    }
+
+    const byPerson = new Map<string, PersonPayoutSummary>();
+    function addRole(
+      profileId: string | null,
+      roleName: string,
+      bId: string,
+      bName: string,
+      pct: number,
+      amount: number
+    ) {
+      const cleanName = roleName.trim() || "Tanpa Nama";
+      const linked = profileId ? profileById.get(profileId) : undefined;
+      const key = profileId ? `profile:${profileId}` : `name:${cleanName.toLowerCase()}`;
+      const displayName = linked ? linked.full_name ?? linked.email ?? cleanName : cleanName;
+
+      let entry = byPerson.get(key);
+      if (!entry) {
+        entry = {
+          key,
+          profileId: profileId ?? null,
+          displayName,
+          managementFeeTotal: 0,
+          dividendTotal: 0,
+          totalAmount: 0,
+          roles: [],
+        };
+        byPerson.set(key, entry);
+      }
+      entry.managementFeeTotal += amount;
+      entry.totalAmount += amount;
+      entry.roles.push({
+        brandId: bId,
+        brandName: bName,
+        kind: "management_fee",
+        roleName: cleanName,
+        pct,
+        amount,
+      });
+    }
+
+    if (periodFilter.mode === "closing" || periodFilter.mode === "all") {
+      for (const sp of visibleSplits) {
+        const bName = brands.find((b) => b.id === sp.brand_id)?.name ?? sp.brands?.name ?? "Brand";
+        const brandClosings = closings.filter((c) => c.brand_id === sp.brand_id);
+
+        if (periodFilter.mode === "closing") {
+          const selectedClosing = resolveSelectedClosing(periodFilter, brandClosings, sp.brand_id);
+          const snap = (selectedClosing?.fee_split_snapshot || {}) as Partial<BookClosingFeeSnapshot>;
+          if (selectedClosing && Array.isArray(snap.feeBreakdown) && snap.feeBreakdown.length > 0) {
+            for (const m of snap.feeBreakdown) {
+              addRole(resolveSnapshotProfileId(m.name, sp), m.name, sp.brand_id, bName, m.pct, m.amount);
+            }
+            continue;
+          }
+        } else {
+          // Mode "all": gabungkan snapshot dari semua tutup buku + transaksi terbuka (belum tutup buku)
+          for (const c of brandClosings) {
+            const snap = (c.fee_split_snapshot || {}) as Partial<BookClosingFeeSnapshot>;
+            if (Array.isArray(snap.feeBreakdown) && snap.feeBreakdown.length > 0) {
+              for (const m of snap.feeBreakdown) {
+                addRole(resolveSnapshotProfileId(m.name, sp), m.name, sp.brand_id, bName, m.pct, m.amount);
+              }
+            }
+          }
+          const openTxns = txns.filter(
+            (t) => t.brand_id === sp.brand_id && !findClosedPeriodForDate(brandClosings, sp.brand_id, t.txn_date)
+          );
+          const openNP = summarize(openTxns).operatingProfit;
+          if (openNP > 0) {
+            const openFee = computeFeeSplit(openNP, sp);
+            for (const r of openFee.feeBreakdown) {
+              addRole(r.profile_id ?? null, r.name, sp.brand_id, bName, r.pct, r.amount);
+            }
+          }
+          continue;
+        }
+
+        // Fallback jika belum ada snapshot
+        const fallbackFee = computeFeeSplit(brandSum(sp.brand_id).operatingProfit, sp);
+        for (const r of fallbackFee.feeBreakdown) {
+          addRole(r.profile_id ?? null, r.name, sp.brand_id, bName, r.pct, r.amount);
+        }
+      }
+
+      return Array.from(byPerson.values()).sort((a, b) => b.totalAmount - a.totalAmount);
+    }
+
     const items = visibleSplits.map((sp) => ({
       brandName: brands.find((b) => b.id === sp.brand_id)?.name ?? sp.brands?.name ?? "Brand",
       netProfit: brandSum(sp.brand_id).operatingProfit,
       split: sp,
     }));
     return aggregateFeeSplitByPerson(items, profiles);
-  }, [visibleSplits, brands, brandSum, profiles]);
+  }, [visibleSplits, brands, brandSum, profiles, periodFilter, closings, txns]);
 
   // Total Management Fee yang sudah dibayar per (brand_id, personKey)
   const paidFeeByBrandPerson = useMemo(() => {
@@ -975,7 +1110,40 @@ export default function FeeSplitPage() {
       {/* Kartu Konfigurasi & Rincian per Brand */}
       {visibleSplits.map((s) => {
         const bs = brandSum(s.brand_id);
-        const fee = computeFeeSplit(bs.operatingProfit, s);
+        const closingSnapClosing =
+          periodFilter.mode === "closing"
+            ? resolveSelectedClosing(
+                periodFilter,
+                closings.filter((c) => c.brand_id === s.brand_id),
+                s.brand_id
+              )
+            : undefined;
+        const closingSnap = (closingSnapClosing?.fee_split_snapshot || {}) as Partial<BookClosingFeeSnapshot>;
+        const hasClosingSnap =
+          Boolean(closingSnapClosing) &&
+          Array.isArray(closingSnap.feeBreakdown) &&
+          closingSnap.feeBreakdown.length > 0;
+        const fee = hasClosingSnap
+          ? {
+              dividend: closingSnapClosing!.dividend_amount,
+              managementFee: closingSnapClosing!.management_fee_amount,
+              retained: closingSnapClosing!.retained_amount,
+              dividendBreakdown: (closingSnap.dividendBreakdown ?? []).map((d) => ({
+                name: d.name,
+                amount: d.amount,
+                pct: d.pct,
+                profile_id: null,
+                employee_id: null,
+              })),
+              feeBreakdown: (closingSnap.feeBreakdown ?? []).map((m) => ({
+                name: m.name,
+                amount: m.amount,
+                pct: m.pct,
+                profile_id: null,
+                employee_id: null,
+              })),
+            }
+          : computeFeeSplit(bs.operatingProfit, s);
         const pd = pctDrafts[s.id] ?? {
           dividend_pct: s.dividend_pct,
           management_fee_pct: s.management_fee_pct,
